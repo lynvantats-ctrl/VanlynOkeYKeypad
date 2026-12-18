@@ -44,7 +44,7 @@ jobs:
           arduino-cli compile \
             --fqbn ${{ env.FQBN }} \
             --output-dir build \
-            --build-property build.partitions=huge_app \
+            --board-options "PartitionScheme=huge_app" \
             --warnings default \
             ${{ env.SKETCH_DIR }}
 
