@@ -15,7 +15,7 @@ env:
   SKETCH_DIR: VanlynOkeYKeypad
   SKETCH_FILE: VanlynOkeYKeypad/VanlynOkeYKeypad.ino
   FQBN: esp32:esp32:esp32c3
-  ESP32_CORE_VERSION: "3.0.7"
+  ESP32_CORE_VERSION: "2.0.17"
 
 jobs:
   compile:
