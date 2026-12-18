@@ -1,0 +1,57 @@
+name: Build VanlynOkeYKeypad
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - "VanlynOkeYKeypad/**"
+      - ".github/workflows/build.yml"
+  pull_request:
+    paths:
+      - "VanlynOkeYKeypad/**"
+  workflow_dispatch:
+
+env:
+  SKETCH_DIR: VanlynOkeYKeypad
+  SKETCH_FILE: VanlynOkeYKeypad/VanlynOkeYKeypad.ino
+  FQBN: esp32:esp32:esp32c3
+  ESP32_CORE_VERSION: "3.0.7"
+  BLE_KEYBOARD_LIB: "ESP32 BLE Keyboard"
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Update core index
+        run: arduino-cli core update-index
+
+      - name: Install ESP32 core
+        run: arduino-cli core install esp32:esp32@${{ env.ESP32_CORE_VERSION }}
+
+      - name: Install BLE Keyboard library
+        run: arduino-cli lib install "${{ env.BLE_KEYBOARD_LIB }}"
+
+      - name: Compile sketch
+        run: |
+          arduino-cli compile \
+            --fqbn ${{ env.FQBN }} \
+            --output-dir build \
+            --warnings default \
+            ${{ env.SKETCH_DIR }}
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VanlynOkeYKeypad-firmware
+          path: |
+            build/*.bin
+            build/*.elf
+          if-no-files-found: error
+          retention-days: 30
+          
