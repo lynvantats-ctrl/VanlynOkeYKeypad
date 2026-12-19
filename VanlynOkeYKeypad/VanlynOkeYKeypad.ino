@@ -48,23 +48,23 @@ const uint8_t HID_F14 = 0x69;  // Melody
 const uint8_t HID_F15 = 0x6A;  // Reserve
 
 // ---------- Key definitions ----------
-enum Kind : uint8_t { NONE, MEDIA, KEY, TAP, ENTER_DEL, STOP_SMART };
+enum Kind : uint8_t { K_NONE, K_MEDIA, K_KEY, K_TAP, K_ENTER_DEL, K_STOP_SMART };
 
-struct Action {
+struct KeyAction {
   Kind kind;
-  const uint8_t* media;  // KEY_MEDIA_* (kapag MEDIA)
-  uint8_t key;           // HID key code (kapag KEY)
-  const char* chars;     // multi-tap cycle (kapag TAP)
+  const uint8_t* media;  // KEY_MEDIA_* (kapag K_MEDIA)
+  uint8_t key;           // HID key code (kapag K_KEY)
+  const char* chars;     // multi-tap cycle (kapag K_TAP)
 };
 
-#define MEDIA_K(m)  {MEDIA, (m), 0, nullptr}
-#define HID_K(k)    {KEY, nullptr, (k), nullptr}
-#define TAPS(s)     {TAP, nullptr, 0, (s)}
-#define ENTER_K     {ENTER_DEL, nullptr, 0, nullptr}
-#define STOP_K      {STOP_SMART, (KEY_MEDIA_STOP), 0, nullptr}
+#define MEDIA_K(m)  {K_MEDIA, (m), 0, nullptr}
+#define HID_K(k)    {K_KEY, nullptr, (k), nullptr}
+#define TAPS(s)     {K_TAP, nullptr, 0, (s)}
+#define ENTER_K     {K_ENTER_DEL, nullptr, 0, nullptr}
+#define STOP_K      {K_STOP_SMART, (KEY_MEDIA_STOP), 0, nullptr}
 
 // Row = GPIO00-04, Column = GPIO05-09
-const Action KEYMAP[ROW_COUNT][COL_COUNT] = {
+const KeyAction KEYMAP[ROW_COUNT][COL_COUNT] = {
   // R1 (GPIO00)
   { HID_K(HID_F13), TAPS("1ABC"), TAPS("2DEF"), TAPS("3GHI"), HID_K(HID_F14) },
   // R2 (GPIO01)
@@ -128,7 +128,7 @@ bool isSameTapKey(uint8_t r, uint8_t c, uint32_t now) {
 }
 
 // Number-first: 1 -> A -> B -> C
-void handleTap(const Action& a, uint8_t r, uint8_t c, uint32_t now) {
+void handleTap(const KeyAction& a, uint8_t r, uint8_t c, uint32_t now) {
   if (isSameTapKey(r, c, now)) {
     sendCode(KEY_BACKSPACE);             // burahin ang naunang character
     tap.count++;
@@ -168,26 +168,26 @@ void setTextMode(uint32_t now) {
 }
 
 void sendButton(uint8_t r, uint8_t c, uint32_t now) {
-  const Action& a = KEYMAP[r][c];
+  const KeyAction& a = KEYMAP[r][c];
   switch (a.kind) {
-    case MEDIA:
+    case K_MEDIA:
       textMode = false;                  // media key = tapos na ang text input
       resetTap();
       sendMedia(a.media);
       break;
-    case KEY:
+    case K_KEY:
       resetTap();
       sendCode(a.key);
       break;
-    case TAP:
+    case K_TAP:
       setTextMode(now);
       handleTap(a, r, c, now);
       break;
-    case ENTER_DEL:
+    case K_ENTER_DEL:
       setTextMode(now);
       handleEnterDel(r, c, now);
       break;
-    case STOP_SMART:
+    case K_STOP_SMART:
       if (textMode) {
         sendCode(KEY_BACKSPACE);         // may search bar: Backspace
         lastTextMs = now;
