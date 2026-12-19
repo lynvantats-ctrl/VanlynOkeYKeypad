@@ -128,7 +128,7 @@ bool isSameTapKey(uint8_t r, uint8_t c, uint32_t now) {
 }
 
 // Number-first: 1 -> A -> B -> C
-void handleTap(const KeyAction& a, uint8_t r, uint8_t c, uint32_t now) {
+void handleTap(const char* chars, uint8_t r, uint8_t c, uint32_t now) {
   if (isSameTapKey(r, c, now)) {
     sendCode(KEY_BACKSPACE);             // burahin ang naunang character
     tap.count++;
@@ -139,8 +139,8 @@ void handleTap(const KeyAction& a, uint8_t r, uint8_t c, uint32_t now) {
   }
   tap.lastMs = now;
 
-  size_t len = strlen(a.chars);
-  sendChar(a.chars[(tap.count - 1) % len]);
+  size_t len = strlen(chars);
+  sendChar(chars[(tap.count - 1) % len]);
 }
 
 // OK/Select: unang pindot = Enter, sunod-sunod = Backspace
@@ -181,7 +181,7 @@ void sendButton(uint8_t r, uint8_t c, uint32_t now) {
       break;
     case K_TAP:
       setTextMode(now);
-      handleTap(a, r, c, now);
+      handleTap(a.chars, r, c, now);
       break;
     case K_ENTER_DEL:
       setTextMode(now);
