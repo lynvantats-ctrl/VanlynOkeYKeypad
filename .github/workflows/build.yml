@@ -13,9 +13,9 @@ on:
 
 env:
   SKETCH_DIR: VanlynOkeYKeypad
-  SKETCH_FILE: VanlynOkeYKeypad/VanlynOkeYKeypad.ino
   FQBN: esp32:esp32:esp32c3
   ESP32_CORE_VERSION: "2.0.17"
+  NIMBLE_LIB_VERSION: "1.4.3"
 
 jobs:
   compile:
@@ -36,6 +36,9 @@ jobs:
       - name: Update library index
         run: arduino-cli lib update-index
 
+      - name: Install NimBLE-Arduino
+        run: arduino-cli lib install "NimBLE-Arduino@${{ env.NIMBLE_LIB_VERSION }}"
+
       - name: Install BLE Keyboard library
         run: git clone --depth 1 https://github.com/T-vK/ESP32-BLE-Keyboard.git "$HOME/Arduino/libraries/ESP32-BLE-Keyboard"
 
@@ -45,6 +48,7 @@ jobs:
             --fqbn ${{ env.FQBN }} \
             --output-dir build \
             --board-options "PartitionScheme=huge_app" \
+            --build-property build.extra_flags=-DUSE_NIMBLE \
             --warnings default \
             ${{ env.SKETCH_DIR }}
 
@@ -57,4 +61,3 @@ jobs:
             build/*.elf
           if-no-files-found: error
           retention-days: 30
-          
