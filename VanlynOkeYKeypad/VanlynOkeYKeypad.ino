@@ -134,6 +134,9 @@ void onPress(uint8_t r, uint8_t c, uint32_t now) {
 }
 
 void setup() {
+  Serial.begin(115200);
+  delay(1500);
+  Serial.println("VanlynOkeYKeypad debug start");
   for (uint8_t r = 0; r < 5; r++) {
     pinMode(ROW_PINS[r], OUTPUT);
     digitalWrite(ROW_PINS[r], HIGH);
@@ -153,6 +156,11 @@ void setup() {
 
 void loop() {
   uint32_t now = millis();
+  static uint32_t lastBeat = 0;
+  if (now - lastBeat >= 2000) {
+    lastBeat = now;
+    Serial.printf("alive connected=%d\n", (int)bleKeyboard.isConnected());
+  }
 
   for (uint8_t r = 0; r < 5; r++) {
     digitalWrite(ROW_PINS[r], LOW);
@@ -168,6 +176,7 @@ void loop() {
 
       if (pressed != stableState[r][c] && (now - lastChangeMs[r][c]) >= DEBOUNCE_MS) {
         stableState[r][c] = pressed;
+        if (pressed) Serial.printf("PRESS r=%d c=%d connected=%d\n", r, c, (int)bleKeyboard.isConnected());
         if (pressed) {
           onPress(r, c, now);
         }
