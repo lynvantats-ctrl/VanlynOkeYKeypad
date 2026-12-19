@@ -1,14 +1,37 @@
+// VanlynOkeY Keypad
+// - Number-first multi-tap (1 -> A -> B -> C, 0 -> Space)
+// - BLE HID ang may priority (NimBLE, build flag -DUSE_NIMBLE)
+// - WiFi hotspot ang fallback: naka-on kapag walang Bluetooth host,
+//   naka-off kapag may konektadong Bluetooth host (hindi sabay sa iisang radyo)
+
 #include <BleKeyboard.h>
-#include <BLEDevice.h>
 #include <WiFi.h>
 #include <string.h>
 
-// Base: Ralph25 (gumagana sa board). Dinagdagan ng multi-tap, WiFi hotspot, at keymap ng VanlynOkeY.
 BleKeyboard bleKeyboard("VanlynOkeY Keypad", "Jovanie and Eddielyn", 100);
 
-// ---------- WiFi hotspot ----------
+// ---------- WiFi hotspot (fallback) ----------
 const char* AP_SSID = "VanlynOkeYSpot";
 const char* AP_PASS = "VanlynOkeY2026";
+constexpr uint32_t WIFI_GRACE_MS = 3000;   // hintay bago buksan ang WiFi pagkatapos mag-disconnect ang BLE
+
+bool wifiOn = false;
+uint32_t btDownSince = 0;
+
+void wifiStart() {
+  WiFi.mode(WIFI_AP);
+  WiFi.setSleep(false);
+  WiFi.softAP(AP_SSID, AP_PASS, 6, false, 4);
+  wifiOn = true;
+  Serial.println("WiFi fallback ON");
+}
+
+void wifiStop() {
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_OFF);
+  wifiOn = false;
+  Serial.println("WiFi fallback OFF (BLE connected)");
+}
 
 // ---------- Matrix ----------
 constexpr uint8_t ROW_COUNT = 5;
@@ -25,7 +48,7 @@ const uint8_t HID_F14 = 0x69;  // Melody
 const uint8_t HID_F15 = 0x6A;  // Reserve
 
 // ---------- Key definitions ----------
-enum Kind : uint8_t { NONE, MEDIA, KEY, TAP, ENTER_DEL };
+enum Kind : uint8_t { NONE, MEDIA, KEY, TAP, ENTER_DEL, STOP_SMART };
 
 struct Action {
   Kind kind;
@@ -34,11 +57,11 @@ struct Action {
   const char* chars;     // multi-tap cycle (kapag TAP)
 };
 
-#define NA          {NONE, nullptr, 0, nullptr}
 #define MEDIA_K(m)  {MEDIA, (m), 0, nullptr}
 #define HID_K(k)    {KEY, nullptr, (k), nullptr}
 #define TAPS(s)     {TAP, nullptr, 0, (s)}
 #define ENTER_K     {ENTER_DEL, nullptr, 0, nullptr}
+#define STOP_K      {STOP_SMART, (KEY_MEDIA_STOP), 0, nullptr}
 
 // Row = GPIO00-04, Column = GPIO05-09
 const Action KEYMAP[ROW_COUNT][COL_COUNT] = {
@@ -49,14 +72,14 @@ const Action KEYMAP[ROW_COUNT][COL_COUNT] = {
   // R3 (GPIO02)
   { MEDIA_K(KEY_MEDIA_VOLUME_DOWN), TAPS("7STU"), TAPS("8VWX"), TAPS("9YZ"), HID_K(KEY_F5) },
   // R4 (GPIO03)
-  { MEDIA_K(KEY_MEDIA_NEXT_TRACK), MEDIA_K(KEY_MEDIA_STOP), TAPS("0 "),
+  { MEDIA_K(KEY_MEDIA_NEXT_TRACK), STOP_K, TAPS("0 "),
     MEDIA_K(KEY_MEDIA_PLAY_PAUSE), HID_K(HID_F15) },
   // R5 (GPIO04)
   { HID_K(KEY_LEFT_ARROW), HID_K(KEY_UP_ARROW), ENTER_K,
     HID_K(KEY_DOWN_ARROW), HID_K(KEY_RIGHT_ARROW) },
 };
 
-// ---------- Sending (press + releaseAll na may delay, gaya ng gumaganang base) ----------
+// ---------- Sending (press + releaseAll na may delay) ----------
 void sendCode(uint8_t code, bool shift = false) {
   bleKeyboard.releaseAll();
   delay(20);
@@ -76,13 +99,13 @@ void sendMedia(const uint8_t* m) {
   delay(40);
 }
 
-// Ina-map ang ASCII sa tamang HID keycode (hindi raw ASCII value)
+// ASCII -> tamang HID keycode
 void sendChar(char c) {
-  if (c == ' ')                       { sendCode(0x2C); return; }        // Space
-  if (c == '0')                       { sendCode(0x27); return; }        // 0
-  if (c >= '1' && c <= '9')           { sendCode(0x1E + (c - '1')); return; }
-  if (c >= 'A' && c <= 'Z')           { sendCode(0x04 + (c - 'A'), true); return; }
-  if (c >= 'a' && c <= 'z')           { sendCode(0x04 + (c - 'a')); return; }
+  if (c == ' ')             { sendCode(0x2C); return; }                 // Space
+  if (c == '0')             { sendCode(0x27); return; }                 // 0
+  if (c >= '1' && c <= '9') { sendCode(0x1E + (c - '1')); return; }     // 1-9
+  if (c >= 'A' && c <= 'Z') { sendCode(0x04 + (c - 'A'), true); return; }
+  if (c >= 'a' && c <= 'z') { sendCode(0x04 + (c - 'a')); return; }
 }
 
 // ---------- Multi-tap ----------
@@ -104,10 +127,10 @@ bool isSameTapKey(uint8_t r, uint8_t c, uint32_t now) {
   return r == tap.row && c == tap.col && (now - tap.lastMs) < TAP_TIMEOUT_MS;
 }
 
-// Number-first multi-tap: 1 -> A -> B -> C
+// Number-first: 1 -> A -> B -> C
 void handleTap(const Action& a, uint8_t r, uint8_t c, uint32_t now) {
   if (isSameTapKey(r, c, now)) {
-    sendCode(KEY_BACKSPACE);          // burahin ang naunang character
+    sendCode(KEY_BACKSPACE);             // burahin ang naunang character
     tap.count++;
   } else {
     tap.count = 1;
@@ -134,14 +157,47 @@ void handleEnterDel(uint8_t r, uint8_t c, uint32_t now) {
   tap.lastMs = now;
 }
 
+// ---------- Text mode (Stop = Backspace habang may text input) ----------
+constexpr uint32_t TEXT_IDLE_MS = 15000;
+bool textMode = false;
+uint32_t lastTextMs = 0;
+
+void setTextMode(uint32_t now) {
+  textMode = true;
+  lastTextMs = now;
+}
+
 void sendButton(uint8_t r, uint8_t c, uint32_t now) {
   const Action& a = KEYMAP[r][c];
   switch (a.kind) {
-    case MEDIA:     resetTap(); sendMedia(a.media); break;
-    case KEY:       resetTap(); sendCode(a.key); break;
-    case TAP:       handleTap(a, r, c, now); break;
-    case ENTER_DEL: handleEnterDel(r, c, now); break;
-    default:        break;
+    case MEDIA:
+      textMode = false;                  // media key = tapos na ang text input
+      resetTap();
+      sendMedia(a.media);
+      break;
+    case KEY:
+      resetTap();
+      sendCode(a.key);
+      break;
+    case TAP:
+      setTextMode(now);
+      handleTap(a, r, c, now);
+      break;
+    case ENTER_DEL:
+      setTextMode(now);
+      handleEnterDel(r, c, now);
+      break;
+    case STOP_SMART:
+      if (textMode) {
+        sendCode(KEY_BACKSPACE);         // may search bar: Backspace
+        lastTextMs = now;
+      } else {
+        resetTap();
+        sendMedia(a.media);              // walang text input: Stop
+      }
+      break;
+    default:
+      break;
   }
 }
 
@@ -171,9 +227,61 @@ void scanMatrix() {
   }
 }
 
+// Priority: BLE muna. WiFi lang kapag walang Bluetooth host.
+void updateRadioPriority(uint32_t now, bool connected) {
+  if (connected) {
+    btDownSince = 0;
+    if (wifiOn) wifiStop();
+    return;
+  }
+  if (btDownSince == 0) btDownSince = now;
+  if (!wifiOn && now - btDownSince >= WIFI_GRACE_MS) wifiStart();
+}
+
+// ---------- Key sleep (BLE at WiFi nananatiling on) ----------
+constexpr uint32_t IDLE_SLEEP_MS = 10000;   // 10 segundo na walang pindot -> tulog ang keys
+constexpr uint8_t LED_PIN = 8;              // onboard blue LED ng Super Mini
+constexpr bool LED_ACTIVE_LOW = true;       // baligtarin kung kabaligtaran sa board mo
+uint32_t lastActivityMs = 0;
+bool keysAsleep = false;
+
+void ledSet(bool on) {
+  digitalWrite(LED_PIN, (on ^ LED_ACTIVE_LOW) ? HIGH : LOW);
+}
+
+// Habang tulog ang keys: hindi na nag-i-scan ng buong matrix.
+// Lahat ng columns LOW, at rows lang ang binabantayan. Kapag may row na LOW, may pinindot.
+void enterKeySleep() {
+  keysAsleep = true;
+  ledSet(false);
+  Serial.println("Keys asleep (BLE/WiFi still on)");
+  for (uint8_t col = 0; col < COL_COUNT; ++col) {
+    pinMode(colPins[col], OUTPUT);
+    digitalWrite(colPins[col], LOW);
+  }
+}
+
+bool anyRowPressed() {
+  for (uint8_t row = 0; row < ROW_COUNT; ++row) {
+    if (digitalRead(rowPins[row]) == LOW) return true;
+  }
+  return false;
+}
+
+void wakeKeys(uint32_t now) {
+  keysAsleep = false;
+  lastActivityMs = now;
+  ledSet(true);
+  Serial.println("Keys awake");
+}
+
 void setup() {
   Serial.begin(115200);
   delay(1000);
+
+  pinMode(LED_PIN, OUTPUT);
+  ledSet(true);
+  lastActivityMs = millis();
 
   for (uint8_t row = 0; row < ROW_COUNT; ++row) {
     pinMode(rowPins[row], INPUT_PULLUP);
@@ -182,22 +290,13 @@ void setup() {
     pinMode(colPins[col], INPUT_PULLUP);
   }
 
-  // WiFi hotspot (tumatakbo kasabay ng BLE)
-  WiFi.mode(WIFI_AP);
-  WiFi.setSleep(false);
-  WiFi.softAP(AP_SSID, AP_PASS, 6, false, 4);
-
   bleKeyboard.begin();
-
-  Serial.print("Bluetooth MAC: ");
-  Serial.println(BLEDevice::getAddress().toString().c_str());
-  Serial.print("WiFi AP IP: ");
-  Serial.println(WiFi.softAPIP());
 }
 
 void loop() {
-  scanMatrix();
   const uint32_t now = millis();
+  if (keysAsleep && anyRowPressed()) wakeKeys(now);
+  if (!keysAsleep) scanMatrix();
   const bool connected = bleKeyboard.isConnected();
 
   if (connected != wasConnected) {
@@ -205,9 +304,14 @@ void loop() {
     Serial.println(connected ? "BLE connected" : "BLE disconnected");
   }
 
+  if (textMode && now - lastTextMs >= TEXT_IDLE_MS) textMode = false;
+  updateRadioPriority(now, connected);
+
   if (now - lastStatusAt >= 2000) {
     lastStatusAt = now;
-    Serial.printf("BLE status: %s\n", connected ? "connected" : "not connected");
+    Serial.printf("BLE: %s | WiFi: %s\n",
+                  connected ? "connected" : "not connected",
+                  wifiOn ? "on" : "off");
   }
 
   for (uint8_t row = 0; row < ROW_COUNT; ++row) {
@@ -223,16 +327,15 @@ void loop() {
       if (button.stablePressed != button.rawPressed &&
           now - button.changedAt >= DEBOUNCE_MS) {
         button.stablePressed = button.rawPressed;
-        if (button.stablePressed) {
-          Serial.printf("Button: row %u, column %u; BLE %s\n",
-                        row + 1, col + 1, connected ? "connected" : "not connected");
-          if (connected) {
-            sendButton(row, col, now);
-          }
+        if (button.stablePressed) lastActivityMs = now;
+        if (button.stablePressed && connected) {
+          Serial.printf("Button: row %u, column %u\n", row + 1, col + 1);
+          sendButton(row, col, now);
         }
       }
     }
   }
 
+  if (!keysAsleep && now - lastActivityMs >= IDLE_SLEEP_MS) enterKeySleep();
   delay(5);
 }
