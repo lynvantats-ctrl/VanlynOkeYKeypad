@@ -88,6 +88,7 @@ void sendCode(uint8_t code, bool shift = false) {
   bleKeyboard.releaseAll();
   delay(20);
   if (shift) bleKeyboard.press(KEY_LEFT_SHIFT);
+  // press() na < 128 ay ASCII mapping sa library. Ang raw HID code ay +136 para dumiretso.
   bleKeyboard.press(code < 136 ? (uint8_t)(code + 136) : code);
   delay(40);
   bleKeyboard.releaseAll();
@@ -235,13 +236,16 @@ void scanMatrix() {
   }
 }
 
-// ---------- WiFi mode: WebSocket CLIENT ng SongHub ----------
+// ---------- WiFi mode: keypad ay WebSocket CLIENT ng SongHub (phone at Android TV) ----------
+// Ang SongHub app ang server (Remote Broadcasting): ws://<IP ng device>:<port>
+// Kumokonekta ang keypad sa 192.168.4.2 hanggang .10 sa port na ito.
 constexpr uint16_t SONGHUB_PORT = 48083;   // dapat tumugma sa "Server Port" ng SongHub
 constexpr uint8_t WS_FIRST_HOST = 2;
 constexpr uint8_t WS_LAST_HOST = 10;
 constexpr uint8_t WS_SLOTS = WS_LAST_HOST - WS_FIRST_HOST + 1;
+constexpr uint32_t WS_RETRY_MS = 3000;
 
-int wifiVolume = 50;  // tinatandaang level
+int wifiVolume = 50;  // tinatandaang level; nagsi-sync sa connect
 
 struct WsSlot {
   WiFiClient client;
@@ -285,7 +289,7 @@ bool wsConnect(uint8_t host, WiFiClient& c) {
     String line = c.readStringUntil('\n');
     line.trim();
     if (status.length() == 0) status = line;
-    if (line.length() == 0) break;
+    if (line.length() == 0) break;          // blank line = tapos ang headers
   }
   if (status.indexOf(" 101") < 0) {
     c.stop();
@@ -294,7 +298,7 @@ bool wsConnect(uint8_t host, WiFiClient& c) {
   return true;
 }
 
-// ---------- Basahin ang mensahe ng SongHub ----------
+// ---------- Basahin ang mensahe ng SongHub para malaman ang aktwal na volume ----------
 String wsRx = "";
 void wsRxAppend(char ch) {
   if (ch == '{') wsRx = "";
@@ -315,6 +319,7 @@ void wsRxAppend(char ch) {
   }
 }
 
+// Hindi mag-a-attempt habang may pinipindot, para hindi ma-block ang scan ng keys.
 uint32_t nextWsAttemptMs = 0;
 uint8_t nextWsHost = 0;
 
@@ -327,7 +332,7 @@ void wsClientLoop(uint32_t now, uint32_t lastPressMs) {
     }
     return;
   }
-  if (now - lastPressMs < 1000) return;
+  if (now - lastPressMs < 1000) return;    // may kakapindot lang, hintay muna
   if (now < nextWsAttemptMs) return;
   nextWsAttemptMs = now + 500;
 
@@ -340,6 +345,7 @@ void wsClientLoop(uint32_t now, uint32_t lastPressMs) {
   }
 }
 
+// Text frame mula client: dapat naka-mask
 void wsSendText(const String& msg) {
   size_t len = msg.length();
   for (uint8_t i = 0; i < WS_SLOTS; ++i) {
@@ -351,7 +357,7 @@ void wsSendText(const String& msg) {
 
     uint8_t hdr[8];
     size_t hl = 0;
-    hdr[hl++] = 0x81;                                // FIN + text
+    hdr[hl++] = 0x81;                        // FIN + text
     if (len < 126) {
       hdr[hl++] = 0x80 | (uint8_t)len;
     } else {
@@ -381,17 +387,41 @@ void wsAction(const char* action, const char* payloadJson) {
   wsSendText(msg);
 }
 
+// Mapping ng keys sa WiFi mode (row, col mula sa 0)
+// Mga posibleng action names para sa key na hindi pa gumagana sa WiFi.
+const char* const C_VOL_UP[][2] = {{"vol_up", "null"}, {"volume", "60"}};
+const char* const C_VOL_DOWN[][2] = {{"vol_down", "null"}, {"volume", "40"}};
 const char* const C_NEXT[][2] = {{"next", "null"}, {"next_song", "null"}};
 const char* const C_STOP[][2] = {{"stop", "null"}, {"sb_stop", "null"}};
+const char* const C_TEMP_UP[][2] = {{"tempo", "\"up\""}, {"tempo", "1"}};
+const char* const C_TEMP_DOWN[][2] = {{"tempo", "\"down\""}, {"tempo", "-1"}};
+const char* const C_RESERVE[][2] = {{"reserve", "null"}, {"reserve", "\"reserve\""}};
+const char* const C_LEFT[][2] = {{"left", "null"}, {"arrow_left", "null"}};
+const char* const C_UP[][2] = {{"up", "null"}, {"arrow_up", "null"}};
+const char* const C_DOWN[][2] = {{"down", "null"}, {"arrow_down", "null"}};
+const char* const C_RIGHT[][2] = {{"right", "null"}, {"arrow_right", "null"}};
+const char* const C_SELECT[][2] = {{"select", "null"}, {"enter", "null"}};
+
 uint8_t candIndex[ROW_COUNT][COL_COUNT];
 
+// Bawat pindot ay susubok ng susunod na candidate. Naka-log sa Serial bilang WS SEND.
 void sendCycled(uint8_t r, uint8_t c, const char* const (*list)[2], uint8_t n) {
   uint8_t i = candIndex[r][c] % n;
   candIndex[r][c] = (i + 1) % n;
   wsAction(list[i][0], list[i][1]);
 }
 
-// Naka-type na numero sa WiFi mode
+// Absolute volume level ang gamit ng SongHub na "volume". Tinatandaan natin ang level at inaayos nang paunti-unti.
+void wifiVolumeStep(int delta) {
+  wifiVolume += delta;
+  if (wifiVolume < 0) wifiVolume = 0;
+  if (wifiVolume > 100) wifiVolume = 100;
+  char buf[8];
+  snprintf(buf, sizeof(buf), "%d", wifiVolume);
+  wsAction("volume", buf);
+}
+
+// Naka-type na numero sa WiFi mode. Ipinapadala kasama ng Reserve bilang payload.
 char wifiDigits[9] = "";
 uint8_t wifiDigitLen = 0;
 void wifiDigitAppend(char d) {
@@ -401,27 +431,17 @@ void wifiDigitAppend(char d) {
   }
 }
 
-// =========================================================================
-// MGA INAYOS NA COMMANDS SA WIFI / WEBSOCKET MODE
-// =========================================================================
 void sendWifiKey(uint8_t r, uint8_t c) {
-  // Row 1 (r = 0)
   if (r == 0 && c == 0) { wsAction("bgv", "null"); return; }
   if (r == 0 && c == 4) { wsAction("melody", "null"); return; }
-
-  // Row 2 (r = 1): Volume Up & Tempo Up
-  if (r == 1 && c == 0) { wsAction("vol_up", "null"); return; }   // INAYOS: Diretsong vol_up
+  if (r == 3 && c == 3) { wsAction("play_pause", "null"); return; }
+  if (r == 1 && c == 0) { wsAction("vol_up", "null"); return; }
+  if (r == 2 && c == 0) { wsAction("vol_down", "null"); return; }
   if (r == 1 && c == 4) { wsAction("tempo", "1"); return; }
-
-  // Row 3 (r = 2): Volume Down & Tempo Down
-  if (r == 2 && c == 0) { wsAction("vol_down", "null"); return; } // INAYOS: Diretsong vol_down
   if (r == 2 && c == 4) { wsAction("tempo", "-1"); return; }
-
-  // Row 4 (r = 3): Next, Stop, 0, Play/Pause, Reserve
   if (r == 3 && c == 0) { sendCycled(r, c, C_NEXT, 2); return; }
   if (r == 3 && c == 1) { sendCycled(r, c, C_STOP, 2); return; }
   if (r == 3 && c == 2) { wifiDigitAppend('0'); wsAction("digit", "\"0\""); return; }
-  if (r == 3 && c == 3) { wsAction("play_pause", "null"); return; }
   if (r == 3 && c == 4) {
     if (wifiDigitLen > 0) {
       String p = String("\"") + wifiDigits + "\"";
@@ -433,16 +453,12 @@ void sendWifiKey(uint8_t r, uint8_t c) {
     wifiDigits[0] = 0;
     return;
   }
-
-  // Row 5 (r = 4): INAYOS: Navigation Keys (Arrow Left, Up, OK/Select, Down, Right)
   if (r == 4 && c == 0) { wsAction("left", "null"); return; }
   if (r == 4 && c == 1) { wsAction("up", "null"); return; }
-  if (r == 4 && c == 2) { wsAction("select", "null"); return; }  // OK / Select
+  if (r == 4 && c == 2) { wsAction("select", "null"); return; }
   if (r == 4 && c == 3) { wsAction("down", "null"); return; }
   if (r == 4 && c == 4) { wsAction("right", "null"); return; }
-
-  // Number Digits 1-9 (R1-R3, C2-C4)
-  if (c >= 1 && c <= 3 && r <= 2) {
+  if (c >= 1 && c <= 3 && r <= 2) {          // 1-9 sa R1-R3, C2-C4
     char d[2] = {(char)('0' + r * 3 + c), 0};
     wifiDigitAppend(d[0]);
     String payload = String("\"") + d + "\"";
@@ -450,9 +466,10 @@ void sendWifiKey(uint8_t r, uint8_t c) {
   }
 }
 
-// Priority: BLE muna. WiFi lang kapag walang Bluetooth host.
+// Test: kapag true, laging naka-on ang WiFi kahit may Bluetooth host (sabay na BLE at hotspot).
 constexpr bool WIFI_ALWAYS_ON = false;
 
+// Priority: BLE muna. WiFi lang kapag walang Bluetooth host.
 void updateRadioPriority(uint32_t now, bool connected) {
   if (WIFI_ALWAYS_ON) {
     if (!wifiOn) wifiStart();
@@ -467,10 +484,10 @@ void updateRadioPriority(uint32_t now, bool connected) {
   if (!wifiOn && now - btDownSince >= WIFI_GRACE_MS) wifiStart();
 }
 
-// ---------- Key sleep ----------
-constexpr uint32_t IDLE_SLEEP_MS = 10000;
-constexpr uint8_t LED_PIN = 8;
-constexpr bool LED_ACTIVE_LOW = true;
+// ---------- Key sleep (BLE at WiFi nananatiling on) ----------
+constexpr uint32_t IDLE_SLEEP_MS = 10000;   // 10 segundo na walang pindot -> tulog ang keys
+constexpr uint8_t LED_PIN = 8;              // onboard blue LED ng Super Mini
+constexpr bool LED_ACTIVE_LOW = true;       // baligtarin kung kabaligtaran sa board mo
 uint32_t lastActivityMs = 0;
 bool keysAsleep = false;
 
@@ -478,6 +495,8 @@ void ledSet(bool on) {
   digitalWrite(LED_PIN, (on ^ LED_ACTIVE_LOW) ? HIGH : LOW);
 }
 
+// Habang tulog ang keys: hindi na nag-i-scan ng buong matrix.
+// Lahat ng columns LOW, at rows lang ang binabantayan. Kapag may row na LOW, may pinindot.
 void enterKeySleep() {
   keysAsleep = true;
   ledSet(false);
@@ -571,27 +590,3 @@ void loop() {
   if (!keysAsleep && now - lastActivityMs >= IDLE_SLEEP_MS) enterKeySleep();
   delay(5);
 }
-```
-
----
-
-### Buod ng mga Binago:
-
-1. **Volume Up & Volume Down:**
-   * Pinalitan ang `wifiVolumeStep(+5)` / `wifiVolumeStep(-5)` ng:
-     ```cpp
-     if (r == 1 && c == 0) { wsAction("vol_up", "null"); return; }
-     if (r == 2 && c == 0) { wsAction("vol_down", "null"); return; }
-     ```
-     Ito ang opisyal na format na iniintindi ng SongHub remote web client.
-
-2. **Arrow Keys & OK/Select (Row 5 / GPIO04):**
-   * Idinagdag ang sumusunod na mapping:
-     ```cpp
-     if (r == 4 && c == 0) { wsAction("left", "null"); return; }   // Arrow Left
-     if (r == 4 && c == 1) { wsAction("up", "null"); return; }     // Arrow Up
-     if (r == 4 && c == 2) { wsAction("select", "null"); return; } // OK / Select
-     if (r == 4 && c == 3) { wsAction("down", "null"); return; }   // Arrow Down
-     if (r == 4 && c == 4) { wsAction("right", "null"); return; }  // Arrow Right
-     ```
-   *(Tandaan: Kung sakaling sa partikular na build ng SongHub TV mo ay `"enter"` ang hinahanap sa halip na `"select"`, palitan lamang ang `"select"` ng `"enter"` sa linya ng `r == 4 && c == 2`).*
