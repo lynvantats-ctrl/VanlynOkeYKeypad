@@ -388,23 +388,30 @@ void sendCycled(uint8_t r, uint8_t c, const char* const (*list)[2], uint8_t n) {
   wsAction(list[i][0], list[i][1]);
 }
 
+// Absolute volume level ang gamit ng SongHub na "volume". Tinatandaan natin ang level at inaayos nang paunti-unti.
+int wifiVolume = 50;
+void wifiVolumeStep(int delta) {
+  wifiVolume += delta;
+  if (wifiVolume < 0) wifiVolume = 0;
+  if (wifiVolume > 100) wifiVolume = 100;
+  char buf[8];
+  snprintf(buf, sizeof(buf), "%d", wifiVolume);
+  wsAction("volume", buf);
+}
+
 void sendWifiKey(uint8_t r, uint8_t c) {
   if (r == 0 && c == 0) { wsAction("bgv", "null"); return; }
   if (r == 0 && c == 4) { wsAction("melody", "null"); return; }
   if (r == 3 && c == 3) { wsAction("play_pause", "null"); return; }
-  if (r == 1 && c == 0) { sendCycled(r, c, C_VOL_UP, 2); return; }
-  if (r == 2 && c == 0) { sendCycled(r, c, C_VOL_DOWN, 2); return; }
-  if (r == 1 && c == 4) { sendCycled(r, c, C_TEMP_UP, 2); return; }
-  if (r == 2 && c == 4) { sendCycled(r, c, C_TEMP_DOWN, 2); return; }
+  if (r == 1 && c == 0) { wifiVolumeStep(+5); return; }
+  if (r == 2 && c == 0) { wifiVolumeStep(-5); return; }
+  if (r == 1 && c == 4) { wsAction("tempo", "\"up\""); return; }
+  if (r == 2 && c == 4) { wsAction("tempo", "\"down\""); return; }
   if (r == 3 && c == 0) { sendCycled(r, c, C_NEXT, 2); return; }
   if (r == 3 && c == 1) { sendCycled(r, c, C_STOP, 2); return; }
   if (r == 3 && c == 2) { wsAction("digit", "\"0\""); return; }
-  if (r == 3 && c == 4) { sendCycled(r, c, C_RESERVE, 2); return; }
-  if (r == 4 && c == 0) { sendCycled(r, c, C_LEFT, 2); return; }
-  if (r == 4 && c == 1) { sendCycled(r, c, C_UP, 2); return; }
-  if (r == 4 && c == 2) { sendCycled(r, c, C_SELECT, 2); return; }
-  if (r == 4 && c == 3) { sendCycled(r, c, C_DOWN, 2); return; }
-  if (r == 4 && c == 4) { sendCycled(r, c, C_RIGHT, 2); return; }
+  if (r == 3 && c == 4) { wsAction("reserve", "null"); return; }
+  // Arrows at OK: hindi tinatanggap ng SongHub sa WiFi. Gamitin ang Bluetooth.
   if (c >= 1 && c <= 3 && r <= 2) {          // 1-9 sa R1-R3, C2-C4
     char d[2] = {(char)('0' + r * 3 + c), 0};
     String payload = String("\"") + d + "\"";
