@@ -1,4 +1,4 @@
-// VanlynOkeY Keypad
+ // VanlynOkeY Keypad
 // - Number-first multi-tap (1 -> A -> B -> C, 0 -> Space)
 // - BLE HID ang may priority (NimBLE, build flag -DUSE_NIMBLE)
 // - WiFi hotspot ang fallback: naka-on kapag walang Bluetooth host,
@@ -42,10 +42,11 @@ constexpr uint32_t TAP_TIMEOUT_MS = 700;
 const uint8_t rowPins[ROW_COUNT] = {0, 1, 2, 3, 4};  // GPIO00-04: input (pull-up)
 const uint8_t colPins[COL_COUNT] = {5, 6, 7, 8, 9};  // GPIO05-09: output (scanned)
 
-// ---------- Placeholder HID codes (F13-F15) ----------
-const uint8_t HID_F13 = 0x68;  // BGV
-const uint8_t HID_F14 = 0x69;  // Melody
-const uint8_t HID_F15 = 0x6A;  // Reserve
+// ---------- Function keys para sa BGV, Melody, Reserve ----------
+// Android kilala lang ang F1-F12. Ang F13+ ay hindi umaabot sa app.
+const uint8_t BGV_KEY = KEY_F1;      // BGV
+const uint8_t MELODY_KEY = KEY_F2;   // Melody
+const uint8_t RESERVE_KEY = KEY_F3;  // Reserve
 
 // ---------- Key definitions ----------
 enum Kind : uint8_t { K_NONE, K_MEDIA, K_KEY, K_TAP, K_ENTER_DEL, K_STOP_SMART };
@@ -66,14 +67,14 @@ struct KeyAction {
 // Row = GPIO00-04, Column = GPIO05-09
 const KeyAction KEYMAP[ROW_COUNT][COL_COUNT] = {
   // R1 (GPIO00)
-  { HID_K(HID_F13), TAPS("1ABC"), TAPS("2DEF"), TAPS("3GHI"), HID_K(HID_F14) },
+  { HID_K(BGV_KEY), TAPS("1ABC"), TAPS("2DEF"), TAPS("3GHI"), HID_K(MELODY_KEY) },
   // R2 (GPIO01)
   { MEDIA_K(KEY_MEDIA_VOLUME_UP), TAPS("4JKL"), TAPS("5MNO"), TAPS("6PQR"), HID_K(KEY_F6) },
   // R3 (GPIO02)
   { MEDIA_K(KEY_MEDIA_VOLUME_DOWN), TAPS("7STU"), TAPS("8VWX"), TAPS("9YZ"), HID_K(KEY_F5) },
   // R4 (GPIO03)
   { MEDIA_K(KEY_MEDIA_NEXT_TRACK), STOP_K, TAPS("0 "),
-    MEDIA_K(KEY_MEDIA_PLAY_PAUSE), HID_K(HID_F15) },
+    MEDIA_K(KEY_MEDIA_PLAY_PAUSE), HID_K(RESERVE_KEY) },
   // R5 (GPIO04)
   { HID_K(KEY_LEFT_ARROW), HID_K(KEY_UP_ARROW), ENTER_K,
     HID_K(KEY_DOWN_ARROW), HID_K(KEY_RIGHT_ARROW) },
@@ -232,8 +233,15 @@ void scanMatrix() {
   }
 }
 
+// Test: kapag true, laging naka-on ang WiFi kahit may Bluetooth host (sabay na BLE at hotspot).
+constexpr bool WIFI_ALWAYS_ON = false;
+
 // Priority: BLE muna. WiFi lang kapag walang Bluetooth host.
 void updateRadioPriority(uint32_t now, bool connected) {
+  if (WIFI_ALWAYS_ON) {
+    if (!wifiOn) wifiStart();
+    return;
+  }
   if (connected) {
     btDownSince = 0;
     if (wifiOn) wifiStop();
@@ -343,4 +351,6 @@ void loop() {
 
   if (!keysAsleep && now - lastActivityMs >= IDLE_SLEEP_MS) enterKeySleep();
   delay(5);
+}
+;
 }
