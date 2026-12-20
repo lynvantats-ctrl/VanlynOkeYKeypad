@@ -360,6 +360,7 @@ void wsSendText(const String& msg) {
 // Format ng SongHub: {"action":"...","payload":...}
 void wsAction(const char* action, const char* payloadJson) {
   String msg = String("{\"action\":\"") + action + "\",\"payload\":" + payloadJson + "}";
+  Serial.printf("WS SEND: %s\n", msg.c_str());
   wsSendText(msg);
 }
 
