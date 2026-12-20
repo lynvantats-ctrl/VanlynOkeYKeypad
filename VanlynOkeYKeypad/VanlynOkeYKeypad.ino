@@ -405,8 +405,8 @@ void sendWifiKey(uint8_t r, uint8_t c) {
   if (r == 3 && c == 3) { wsAction("play_pause", "null"); return; }
   if (r == 1 && c == 0) { wifiVolumeStep(+5); return; }
   if (r == 2 && c == 0) { wifiVolumeStep(-5); return; }
-  if (r == 1 && c == 4) { wsAction("tempo", "\"up\""); return; }
-  if (r == 2 && c == 4) { wsAction("tempo", "\"down\""); return; }
+  if (r == 1 && c == 4) { wsAction("tempo", "1"); return; }
+  if (r == 2 && c == 4) { wsAction("tempo", "-1"); return; }
   if (r == 3 && c == 0) { sendCycled(r, c, C_NEXT, 2); return; }
   if (r == 3 && c == 1) { sendCycled(r, c, C_STOP, 2); return; }
   if (r == 3 && c == 2) { wsAction("digit", "\"0\""); return; }
