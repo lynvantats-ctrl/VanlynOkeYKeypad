@@ -6,6 +6,7 @@
 
 #include <BleKeyboard.h>
 #include <WiFi.h>
+#include <esp_system.h>
 #include "mbedtls/sha1.h"
 #include "mbedtls/base64.h"
 #include <string.h>
@@ -235,96 +236,118 @@ void scanMatrix() {
   }
 }
 
-// ---------- WiFi mode: WebSocket server para sa SongHub (phone at Android TV) ----------
+// ---------- WiFi mode: keypad ay WebSocket CLIENT ng SongHub (phone at Android TV) ----------
+// Ang SongHub app ang server (Remote Broadcasting): ws://<IP ng device>:<port>
+// Kumokonekta ang keypad sa 192.168.4.2 hanggang .10 sa port na ito.
 bool wifiMode = false;
-WiFiServer wsServer(48080);
-WiFiClient wsClients[4];
-const char* WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+constexpr uint16_t SONGHUB_PORT = 48083;   // dapat tumugma sa "Server Port" ng SongHub
+constexpr uint8_t WS_FIRST_HOST = 2;
+constexpr uint8_t WS_LAST_HOST = 10;
+constexpr uint8_t WS_SLOTS = WS_LAST_HOST - WS_FIRST_HOST + 1;
+constexpr uint32_t WS_RETRY_MS = 3000;
+
+struct WsSlot {
+  WiFiClient client;
+  uint32_t nextTryMs = 0;
+};
+WsSlot wsSlots[WS_SLOTS];
 
 bool wsHasClients() {
-  for (uint8_t i = 0; i < 4; ++i) {
-    if (wsClients[i].connected()) return true;
+  for (uint8_t i = 0; i < WS_SLOTS; ++i) {
+    if (wsSlots[i].client.connected()) return true;
   }
   return false;
 }
 
-bool wsHandshake(WiFiClient& c) {
-  String key = "";
+// Kumonekta sa ws://192.168.4.<host>:<port> at mag-handshake
+bool wsConnect(uint8_t host, WiFiClient& c) {
+  IPAddress ip(192, 168, 4, host);
+  if (!c.connect(ip, SONGHUB_PORT, 400)) return false;
+
+  unsigned char raw[16];
+  for (uint8_t i = 0; i < 16; ++i) raw[i] = esp_random() & 0xFF;
+  unsigned char keyB64[40];
+  size_t kl = 0;
+  mbedtls_base64_encode(keyB64, sizeof(keyB64), &kl, raw, sizeof(raw));
+  keyB64[kl] = 0;
+
+  String req = "GET / HTTP/1.1\r\nHost: ";
+  req += ip.toString();
+  req += ":";
+  req += String(SONGHUB_PORT);
+  req += "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n";
+  req += "Sec-WebSocket-Key: ";
+  req += (const char*)keyB64;
+  req += "\r\nSec-WebSocket-Version: 13\r\n\r\n";
+  c.print(req);
+
+  String status = "";
   uint32_t start = millis();
   while (c.connected() && millis() - start < 2000) {
     if (!c.available()) { delay(1); continue; }
     String line = c.readStringUntil('\n');
     line.trim();
+    if (status.length() == 0) status = line;
     if (line.length() == 0) break;          // blank line = tapos ang headers
-    String lower = line;
-    lower.toLowerCase();
-    if (lower.startsWith("sec-websocket-key:")) {
-      key = line.substring(18);
-      key.trim();
-    }
   }
-  if (key.length() == 0) return false;
-
-  String src = key + WS_GUID;
-  unsigned char sha[20];
-  mbedtls_sha1_ret((const unsigned char*)src.c_str(), src.length(), sha);
-  unsigned char acc[40];
-  size_t olen = 0;
-  mbedtls_base64_encode(acc, sizeof(acc), &olen, sha, sizeof(sha));
-  acc[olen] = 0;
-
-  c.print("HTTP/1.1 101 Switching Protocols\r\n");
-  c.print("Upgrade: websocket\r\n");
-  c.print("Connection: Upgrade\r\n");
-  c.print("Sec-WebSocket-Accept: ");
-  c.print((const char*)acc);
-  c.print("\r\n\r\n");
+  if (status.indexOf(" 101") < 0) {
+    c.stop();
+    return false;
+  }
   return true;
 }
 
-void acceptWsClients() {
-  WiFiClient nc = wsServer.available();
-  if (nc) {
-    bool placed = false;
-    if (wsHandshake(nc)) {
-      for (uint8_t i = 0; i < 4 && !placed; ++i) {
-        if (!wsClients[i].connected()) {
-          wsClients[i] = nc;
-          placed = true;
-        }
-      }
+// Isang attempt bawat loop. Kapag nawala ang connection, susubukan ulit.
+void wsClientLoop() {
+  uint32_t now = millis();
+  for (uint8_t i = 0; i < WS_SLOTS; ++i) {
+    WsSlot& s = wsSlots[i];
+    if (s.client.connected()) {
+      while (s.client.available()) s.client.read();   // itapon ang ipinadala ng app
+      continue;
     }
-    if (placed) {
-      Serial.println("SongHub connected (WS)");
-    } else {
-      nc.stop();
+    if (now < s.nextTryMs) continue;
+    s.nextTryMs = now + WS_RETRY_MS;
+    s.client.stop();
+    if (wsConnect(WS_FIRST_HOST + i, s.client)) {
+      Serial.printf("SongHub connected: 192.168.4.%u:%u\n", WS_FIRST_HOST + i, SONGHUB_PORT);
     }
-  }
-  // Itapon ang anumang ipinadala ng app (hindi natin kailangan ito)
-  for (uint8_t i = 0; i < 4; ++i) {
-    while (wsClients[i].connected() && wsClients[i].available()) wsClients[i].read();
+    break;
   }
 }
 
-// Text frame mula server (hindi naka-mask)
+// Text frame mula client: dapat naka-mask
 void wsSendText(const String& msg) {
   size_t len = msg.length();
-  uint8_t hdr[4];
-  size_t hl;
-  hdr[0] = 0x81;                            // FIN + text
-  if (len < 126) {
-    hdr[1] = (uint8_t)len;
-    hl = 2;
-  } else {
-    hdr[1] = 126;
-    hdr[2] = (len >> 8) & 0xFF;
-    hdr[3] = len & 0xFF;
-    hl = 4;
-  }
-  for (uint8_t i = 0; i < 4; ++i) {
-    if (!wsClients[i].connected()) continue;
-    wsClients[i].write(hdr, hl);
-    wsClients[i].write((const uint8_t*)msg.c_str(), len);
+  for (uint8_t i = 0; i < WS_SLOTS; ++i) {
+    WiFiClient& c = wsSlots[i].client;
+    if (!c.connected()) continue;
+
+    uint8_t mask[4];
+    for (uint8_t k = 0; k < 4; ++k) mask[k] = esp_random() & 0xFF;
+
+    uint8_t hdr[8];
+    size_t hl = 0;
+    hdr[hl++] = 0x81;                        // FIN + text
+    if (len < 126) {
+      hdr[hl++] = 0x80 | (uint8_t)len;
+    } else {
+      hdr[hl++] = 0x80 | 126;
+      hdr[hl++] = (len >> 8) & 0xFF;
+      hdr[hl++] = len & 0xFF;
+    }
+    memcpy(hdr + hl, mask, 4);
+    hl += 4;
+    c.write(hdr, hl);
+
+    uint8_t buf[128];
+    for (size_t off = 0; off < len; off += sizeof(buf)) {
+      size_t n = (len - off < sizeof(buf)) ? (len - off) : sizeof(buf);
+      for (size_t k = 0; k < n; ++k) {
+        buf[k] = (uint8_t)msg[off + k] ^ mask[(off + k) & 3];
+      }
+      c.write(buf, n);
+    }
   }
 }
 
@@ -424,22 +447,20 @@ void setup() {
     pinMode(colPins[col], INPUT_PULLUP);
   }
 
-  // Boot mode: pindutin ang Temp+ (R2C5) habang nagbo-boot para sa WiFi mode
+  // Boot mode: hawakan ang Vol+ (R2C1) habang nagbo-boot para sa WiFi mode.
+  // Hindi gamit ang Temp+ dahil nasa GPIO9 (BOOT strap pin ng C3) at nagpapasok sa download mode.
   for (uint8_t i = 0; i < 5; ++i) {
     scanMatrix();
     delay(10);
   }
-  wifiMode = pressedNow[1][4];
+  wifiMode = pressedNow[1][0];
   Serial.println(wifiMode ? "MODE: WIFI (SongHub)" : "MODE: BLE");
 
   if (wifiMode) {
     WiFi.mode(WIFI_AP);
     WiFi.setSleep(false);
     WiFi.softAP(AP_SSID, AP_PASS, 6, false, 4);
-    wsServer.begin();
-    Serial.print("WS server: ws://");
-    Serial.print(WiFi.softAPIP());
-    Serial.println(":48080");
+    Serial.println("WiFi AP ready. Waiting for SongHub on 192.168.4.2-10");
   } else {
     bleKeyboard.begin();
   }
@@ -458,7 +479,7 @@ void loop() {
 
   if (textMode && now - lastTextMs >= TEXT_IDLE_MS) textMode = false;
   if (wifiMode) {
-    acceptWsClients();
+    wsClientLoop();
   } else {
     updateRadioPriority(now, connected);
   }
