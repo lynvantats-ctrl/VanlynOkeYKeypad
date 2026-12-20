@@ -399,6 +399,16 @@ void wifiVolumeStep(int delta) {
   wsAction("volume", buf);
 }
 
+// Naka-type na numero sa WiFi mode. Ipinapadala kasama ng Reserve bilang payload.
+char wifiDigits[9] = "";
+uint8_t wifiDigitLen = 0;
+void wifiDigitAppend(char d) {
+  if (wifiDigitLen < 8) {
+    wifiDigits[wifiDigitLen++] = d;
+    wifiDigits[wifiDigitLen] = 0;
+  }
+}
+
 void sendWifiKey(uint8_t r, uint8_t c) {
   if (r == 0 && c == 0) { wsAction("bgv", "null"); return; }
   if (r == 0 && c == 4) { wsAction("melody", "null"); return; }
@@ -409,11 +419,22 @@ void sendWifiKey(uint8_t r, uint8_t c) {
   if (r == 2 && c == 4) { wsAction("tempo", "-1"); return; }
   if (r == 3 && c == 0) { sendCycled(r, c, C_NEXT, 2); return; }
   if (r == 3 && c == 1) { sendCycled(r, c, C_STOP, 2); return; }
-  if (r == 3 && c == 2) { wsAction("digit", "\"0\""); return; }
-  if (r == 3 && c == 4) { wsAction("reserve", "null"); return; }
+  if (r == 3 && c == 2) { wifiDigitAppend('0'); wsAction("digit", "\"0\""); return; }
+  if (r == 3 && c == 4) {
+    if (wifiDigitLen > 0) {
+      String p = String("\"") + wifiDigits + "\"";
+      wsAction("reserve", p.c_str());
+    } else {
+      wsAction("reserve", "null");
+    }
+    wifiDigitLen = 0;
+    wifiDigits[0] = 0;
+    return;
+  }
   // Arrows at OK: hindi tinatanggap ng SongHub sa WiFi. Gamitin ang Bluetooth.
   if (c >= 1 && c <= 3 && r <= 2) {          // 1-9 sa R1-R3, C2-C4
     char d[2] = {(char)('0' + r * 3 + c), 0};
+    wifiDigitAppend(d[0]);
     String payload = String("\"") + d + "\"";
     wsAction("digit", payload.c_str());
   }
