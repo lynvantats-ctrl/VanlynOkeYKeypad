@@ -365,18 +365,46 @@ void wsAction(const char* action, const char* payloadJson) {
 }
 
 // Mapping ng keys sa WiFi mode (row, col mula sa 0)
+// Mga posibleng action names para sa key na hindi pa gumagana sa WiFi.
+const char* const C_VOL_UP[][2] = {{"vol_up", "null"}, {"volume", "60"}};
+const char* const C_VOL_DOWN[][2] = {{"vol_down", "null"}, {"volume", "40"}};
+const char* const C_NEXT[][2] = {{"next", "null"}, {"next_song", "null"}};
+const char* const C_STOP[][2] = {{"stop", "null"}, {"sb_stop", "null"}};
+const char* const C_TEMP_UP[][2] = {{"tempo", "\"up\""}, {"tempo", "1"}};
+const char* const C_TEMP_DOWN[][2] = {{"tempo", "\"down\""}, {"tempo", "-1"}};
+const char* const C_RESERVE[][2] = {{"reserve", "null"}, {"reserve", "\"reserve\""}};
+const char* const C_LEFT[][2] = {{"left", "null"}, {"arrow_left", "null"}};
+const char* const C_UP[][2] = {{"up", "null"}, {"arrow_up", "null"}};
+const char* const C_DOWN[][2] = {{"down", "null"}, {"arrow_down", "null"}};
+const char* const C_RIGHT[][2] = {{"right", "null"}, {"arrow_right", "null"}};
+const char* const C_SELECT[][2] = {{"select", "null"}, {"enter", "null"}};
+
+uint8_t candIndex[ROW_COUNT][COL_COUNT];
+
+// Bawat pindot ay susubok ng susunod na candidate. Naka-log sa Serial bilang WS SEND.
+void sendCycled(uint8_t r, uint8_t c, const char* const (*list)[2], uint8_t n) {
+  uint8_t i = candIndex[r][c] % n;
+  candIndex[r][c] = (i + 1) % n;
+  wsAction(list[i][0], list[i][1]);
+}
+
 void sendWifiKey(uint8_t r, uint8_t c) {
   if (r == 0 && c == 0) { wsAction("bgv", "null"); return; }
   if (r == 0 && c == 4) { wsAction("melody", "null"); return; }
-  if (r == 1 && c == 0) { wsAction("vol_up", "null"); return; }
-  if (r == 2 && c == 0) { wsAction("vol_down", "null"); return; }
-  if (r == 1 && c == 4) { wsAction("tempo", "\"up\""); return; }
-  if (r == 2 && c == 4) { wsAction("tempo", "\"down\""); return; }
-  if (r == 3 && c == 0) { wsAction("next", "null"); return; }
-  if (r == 3 && c == 1) { wsAction("stop", "null"); return; }
-  if (r == 3 && c == 2) { wsAction("digit", "\"0\""); return; }
   if (r == 3 && c == 3) { wsAction("play_pause", "null"); return; }
-  if (r == 3 && c == 4) { wsAction("reserve", "null"); return; }
+  if (r == 1 && c == 0) { sendCycled(r, c, C_VOL_UP, 2); return; }
+  if (r == 2 && c == 0) { sendCycled(r, c, C_VOL_DOWN, 2); return; }
+  if (r == 1 && c == 4) { sendCycled(r, c, C_TEMP_UP, 2); return; }
+  if (r == 2 && c == 4) { sendCycled(r, c, C_TEMP_DOWN, 2); return; }
+  if (r == 3 && c == 0) { sendCycled(r, c, C_NEXT, 2); return; }
+  if (r == 3 && c == 1) { sendCycled(r, c, C_STOP, 2); return; }
+  if (r == 3 && c == 2) { wsAction("digit", "\"0\""); return; }
+  if (r == 3 && c == 4) { sendCycled(r, c, C_RESERVE, 2); return; }
+  if (r == 4 && c == 0) { sendCycled(r, c, C_LEFT, 2); return; }
+  if (r == 4 && c == 1) { sendCycled(r, c, C_UP, 2); return; }
+  if (r == 4 && c == 2) { sendCycled(r, c, C_SELECT, 2); return; }
+  if (r == 4 && c == 3) { sendCycled(r, c, C_DOWN, 2); return; }
+  if (r == 4 && c == 4) { sendCycled(r, c, C_RIGHT, 2); return; }
   if (c >= 1 && c <= 3 && r <= 2) {          // 1-9 sa R1-R3, C2-C4
     char d[2] = {(char)('0' + r * 3 + c), 0};
     String payload = String("\"") + d + "\"";
