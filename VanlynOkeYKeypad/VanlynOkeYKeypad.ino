@@ -298,6 +298,27 @@ bool wsConnect(uint8_t host, WiFiClient& c) {
   return true;
 }
 
+// ---------- Basahin ang mensahe ng SongHub para malaman ang aktwal na volume ----------
+String wsRx = "";
+void wsRxAppend(char ch) {
+  if (ch == '{') wsRx = "";
+  wsRx += ch;
+  if (wsRx.length() > 512) wsRx = wsRx.substring(wsRx.length() - 256);
+  if (ch == '}') Serial.printf("WS RECV: %s\n", wsRx.c_str());
+  int idx = wsRx.indexOf("\"volume\"");
+  if (idx >= 0) {
+    int colon = wsRx.indexOf(':', idx);
+    if (colon >= 0) {
+      int v = atoi(wsRx.c_str() + colon + 1);
+      if (v >= 0 && v <= 100) {
+        wifiVolume = v;
+        Serial.printf("VOLUME SYNC: %d\n", wifiVolume);
+      }
+    }
+    wsRx = "";
+  }
+}
+
 // Hindi mag-a-attempt habang may pinipindot, para hindi ma-block ang scan ng keys.
 uint32_t nextWsAttemptMs = 0;
 uint8_t nextWsHost = 0;
@@ -306,7 +327,7 @@ void wsClientLoop(uint32_t now, uint32_t lastPressMs) {
   if (wsHasClients()) {
     for (uint8_t i = 0; i < WS_SLOTS; ++i) {
       while (wsSlots[i].client.connected() && wsSlots[i].client.available()) {
-        wsSlots[i].client.read();          // itapon ang ipinadala ng app
+        wsRxAppend((char)wsSlots[i].client.read());
       }
     }
     return;
@@ -321,10 +342,6 @@ void wsClientLoop(uint32_t now, uint32_t lastPressMs) {
   s.client.stop();
   if (wsConnect(WS_FIRST_HOST + i, s.client)) {
     Serial.printf("SongHub connected: 192.168.4.%u:%u\n", WS_FIRST_HOST + i, SONGHUB_PORT);
-    wifiVolume = 30;  // known starting level, para tugma ang tinatandaan sa aktwal
-    char vbuf[8];
-    snprintf(vbuf, sizeof(vbuf), "%d", wifiVolume);
-    wsAction("volume", vbuf);
   }
 }
 
