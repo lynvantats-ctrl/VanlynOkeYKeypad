@@ -84,7 +84,8 @@ void sendCode(uint8_t code, bool shift = false) {
   bleKeyboard.releaseAll();
   delay(20);
   if (shift) bleKeyboard.press(KEY_LEFT_SHIFT);
-  bleKeyboard.press(code);
+  // press() na < 128 ay ASCII mapping sa library. Ang raw HID code ay +136 para dumiretso.
+  bleKeyboard.press(code < 136 ? (uint8_t)(code + 136) : code);
   delay(40);
   bleKeyboard.releaseAll();
   delay(40);
@@ -177,6 +178,10 @@ void sendButton(uint8_t r, uint8_t c, uint32_t now) {
       break;
     case K_KEY:
       resetTap();
+      if (a.key == KEY_UP_ARROW || a.key == KEY_DOWN_ARROW ||
+          a.key == KEY_LEFT_ARROW || a.key == KEY_RIGHT_ARROW) {
+        setTextMode(now);
+      }
       sendCode(a.key);
       break;
     case K_TAP:
