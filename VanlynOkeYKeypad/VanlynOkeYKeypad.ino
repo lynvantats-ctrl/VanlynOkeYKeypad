@@ -239,7 +239,6 @@ void scanMatrix() {
 // ---------- WiFi mode: keypad ay WebSocket CLIENT ng SongHub (phone at Android TV) ----------
 // Ang SongHub app ang server (Remote Broadcasting): ws://<IP ng device>:<port>
 // Kumokonekta ang keypad sa 192.168.4.2 hanggang .10 sa port na ito.
-bool wifiMode = false;
 constexpr uint16_t SONGHUB_PORT = 48083;   // dapat tumugma sa "Server Port" ng SongHub
 constexpr uint8_t WS_FIRST_HOST = 2;
 constexpr uint8_t WS_LAST_HOST = 10;
@@ -447,23 +446,7 @@ void setup() {
     pinMode(colPins[col], INPUT_PULLUP);
   }
 
-  // Boot mode: hawakan ang Vol+ (R2C1) habang nagbo-boot para sa WiFi mode.
-  // Hindi gamit ang Temp+ dahil nasa GPIO9 (BOOT strap pin ng C3) at nagpapasok sa download mode.
-  for (uint8_t i = 0; i < 5; ++i) {
-    scanMatrix();
-    delay(10);
-  }
-  wifiMode = pressedNow[1][0];
-  Serial.println(wifiMode ? "MODE: WIFI (SongHub)" : "MODE: BLE");
-
-  if (wifiMode) {
-    WiFi.mode(WIFI_AP);
-    WiFi.setSleep(false);
-    WiFi.softAP(AP_SSID, AP_PASS, 6, false, 4);
-    Serial.println("WiFi AP ready. Waiting for SongHub on 192.168.4.2-10");
-  } else {
-    bleKeyboard.begin();
-  }
+  bleKeyboard.begin();
 }
 
 void loop() {
@@ -478,11 +461,8 @@ void loop() {
   }
 
   if (textMode && now - lastTextMs >= TEXT_IDLE_MS) textMode = false;
-  if (wifiMode) {
-    wsClientLoop();
-  } else {
-    updateRadioPriority(now, connected);
-  }
+  updateRadioPriority(now, connected);
+  if (wifiOn) wsClientLoop();
 
   if (now - lastStatusAt >= 2000) {
     lastStatusAt = now;
@@ -507,10 +487,10 @@ void loop() {
         if (button.stablePressed) lastActivityMs = now;
         if (button.stablePressed) {
           Serial.printf("Button: row %u, column %u\n", row + 1, col + 1);
-          if (wifiMode) {
-            if (wsHasClients()) sendWifiKey(row, col);
-          } else if (connected) {
+          if (connected) {
             sendButton(row, col, now);
+          } else if (wsHasClients()) {
+            sendWifiKey(row, col);
           }
         }
       }
