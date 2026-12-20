@@ -261,7 +261,7 @@ bool wsHasClients() {
 // Kumonekta sa ws://192.168.4.<host>:<port> at mag-handshake
 bool wsConnect(uint8_t host, WiFiClient& c) {
   IPAddress ip(192, 168, 4, host);
-  if (!c.connect(ip, SONGHUB_PORT, 400)) return false;
+  if (!c.connect(ip, SONGHUB_PORT, 150)) return false;
 
   unsigned char raw[16];
   for (uint8_t i = 0; i < 16; ++i) raw[i] = esp_random() & 0xFF;
@@ -282,7 +282,7 @@ bool wsConnect(uint8_t host, WiFiClient& c) {
 
   String status = "";
   uint32_t start = millis();
-  while (c.connected() && millis() - start < 2000) {
+  while (c.connected() && millis() - start < 500) {
     if (!c.available()) { delay(1); continue; }
     String line = c.readStringUntil('\n');
     line.trim();
@@ -296,22 +296,29 @@ bool wsConnect(uint8_t host, WiFiClient& c) {
   return true;
 }
 
-// Isang attempt bawat loop. Kapag nawala ang connection, susubukan ulit.
-void wsClientLoop() {
-  uint32_t now = millis();
-  for (uint8_t i = 0; i < WS_SLOTS; ++i) {
-    WsSlot& s = wsSlots[i];
-    if (s.client.connected()) {
-      while (s.client.available()) s.client.read();   // itapon ang ipinadala ng app
-      continue;
+// Hindi mag-a-attempt habang may pinipindot, para hindi ma-block ang scan ng keys.
+uint32_t nextWsAttemptMs = 0;
+uint8_t nextWsHost = 0;
+
+void wsClientLoop(uint32_t now, uint32_t lastPressMs) {
+  if (wsHasClients()) {
+    for (uint8_t i = 0; i < WS_SLOTS; ++i) {
+      while (wsSlots[i].client.connected() && wsSlots[i].client.available()) {
+        wsSlots[i].client.read();          // itapon ang ipinadala ng app
+      }
     }
-    if (now < s.nextTryMs) continue;
-    s.nextTryMs = now + WS_RETRY_MS;
-    s.client.stop();
-    if (wsConnect(WS_FIRST_HOST + i, s.client)) {
-      Serial.printf("SongHub connected: 192.168.4.%u:%u\n", WS_FIRST_HOST + i, SONGHUB_PORT);
-    }
-    break;
+    return;
+  }
+  if (now - lastPressMs < 1000) return;    // may kakapindot lang, hintay muna
+  if (now < nextWsAttemptMs) return;
+  nextWsAttemptMs = now + 500;
+
+  uint8_t i = nextWsHost;
+  nextWsHost = (nextWsHost + 1) % WS_SLOTS;
+  WsSlot& s = wsSlots[i];
+  s.client.stop();
+  if (wsConnect(WS_FIRST_HOST + i, s.client)) {
+    Serial.printf("SongHub connected: 192.168.4.%u:%u\n", WS_FIRST_HOST + i, SONGHUB_PORT);
   }
 }
 
@@ -462,7 +469,7 @@ void loop() {
 
   if (textMode && now - lastTextMs >= TEXT_IDLE_MS) textMode = false;
   updateRadioPriority(now, connected);
-  if (wifiOn) wsClientLoop();
+  if (wifiOn) wsClientLoop(now, lastActivityMs);
 
   if (now - lastStatusAt >= 2000) {
     lastStatusAt = now;
