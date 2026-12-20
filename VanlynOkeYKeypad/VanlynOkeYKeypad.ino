@@ -245,6 +245,8 @@ constexpr uint8_t WS_LAST_HOST = 10;
 constexpr uint8_t WS_SLOTS = WS_LAST_HOST - WS_FIRST_HOST + 1;
 constexpr uint32_t WS_RETRY_MS = 3000;
 
+int wifiVolume = 50;  // tinatandaang level; nagsi-sync sa connect
+
 struct WsSlot {
   WiFiClient client;
   uint32_t nextTryMs = 0;
@@ -319,6 +321,10 @@ void wsClientLoop(uint32_t now, uint32_t lastPressMs) {
   s.client.stop();
   if (wsConnect(WS_FIRST_HOST + i, s.client)) {
     Serial.printf("SongHub connected: 192.168.4.%u:%u\n", WS_FIRST_HOST + i, SONGHUB_PORT);
+    wifiVolume = 30;  // known starting level, para tugma ang tinatandaan sa aktwal
+    char vbuf[8];
+    snprintf(vbuf, sizeof(vbuf), "%d", wifiVolume);
+    wsAction("volume", vbuf);
   }
 }
 
@@ -389,7 +395,6 @@ void sendCycled(uint8_t r, uint8_t c, const char* const (*list)[2], uint8_t n) {
 }
 
 // Absolute volume level ang gamit ng SongHub na "volume". Tinatandaan natin ang level at inaayos nang paunti-unti.
-int wifiVolume = 50;
 void wifiVolumeStep(int delta) {
   wifiVolume += delta;
   if (wifiVolume < 0) wifiVolume = 0;
