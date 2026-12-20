@@ -1,4 +1,4 @@
- // VanlynOkeY Keypad
+// VanlynOkeY Keypad
 // - Number-first multi-tap (1 -> A -> B -> C, 0 -> Space)
 // - BLE HID ang may priority (NimBLE, build flag -DUSE_NIMBLE)
 // - WiFi hotspot ang fallback: naka-on kapag walang Bluetooth host,
@@ -351,6 +351,4 @@ void loop() {
 
   if (!keysAsleep && now - lastActivityMs >= IDLE_SLEEP_MS) enterKeySleep();
   delay(5);
-}
-;
 }
