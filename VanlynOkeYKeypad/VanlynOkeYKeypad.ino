@@ -6,6 +6,8 @@
 
 #include <BleKeyboard.h>
 #include <WiFi.h>
+#include "mbedtls/sha1.h"
+#include "mbedtls/base64.h"
 #include <string.h>
 
 BleKeyboard bleKeyboard("VanlynOkeY Keypad", "Jovanie and Eddielyn", 100);
@@ -233,6 +235,125 @@ void scanMatrix() {
   }
 }
 
+// ---------- WiFi mode: WebSocket server para sa SongHub (phone at Android TV) ----------
+bool wifiMode = false;
+WiFiServer wsServer(48080);
+WiFiClient wsClients[4];
+const char* WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+bool wsHasClients() {
+  for (uint8_t i = 0; i < 4; ++i) {
+    if (wsClients[i].connected()) return true;
+  }
+  return false;
+}
+
+bool wsHandshake(WiFiClient& c) {
+  String key = "";
+  uint32_t start = millis();
+  while (c.connected() && millis() - start < 2000) {
+    if (!c.available()) { delay(1); continue; }
+    String line = c.readStringUntil('\n');
+    line.trim();
+    if (line.length() == 0) break;          // blank line = tapos ang headers
+    String lower = line;
+    lower.toLowerCase();
+    if (lower.startsWith("sec-websocket-key:")) {
+      key = line.substring(18);
+      key.trim();
+    }
+  }
+  if (key.length() == 0) return false;
+
+  String src = key + WS_GUID;
+  unsigned char sha[20];
+  mbedtls_sha1_ret((const unsigned char*)src.c_str(), src.length(), sha);
+  unsigned char acc[40];
+  size_t olen = 0;
+  mbedtls_base64_encode(acc, sizeof(acc), &olen, sha, sizeof(sha));
+  acc[olen] = 0;
+
+  c.print("HTTP/1.1 101 Switching Protocols\r\n");
+  c.print("Upgrade: websocket\r\n");
+  c.print("Connection: Upgrade\r\n");
+  c.print("Sec-WebSocket-Accept: ");
+  c.print((const char*)acc);
+  c.print("\r\n\r\n");
+  return true;
+}
+
+void acceptWsClients() {
+  WiFiClient nc = wsServer.available();
+  if (nc) {
+    bool placed = false;
+    if (wsHandshake(nc)) {
+      for (uint8_t i = 0; i < 4 && !placed; ++i) {
+        if (!wsClients[i].connected()) {
+          wsClients[i] = nc;
+          placed = true;
+        }
+      }
+    }
+    if (placed) {
+      Serial.println("SongHub connected (WS)");
+    } else {
+      nc.stop();
+    }
+  }
+  // Itapon ang anumang ipinadala ng app (hindi natin kailangan ito)
+  for (uint8_t i = 0; i < 4; ++i) {
+    while (wsClients[i].connected() && wsClients[i].available()) wsClients[i].read();
+  }
+}
+
+// Text frame mula server (hindi naka-mask)
+void wsSendText(const String& msg) {
+  size_t len = msg.length();
+  uint8_t hdr[4];
+  size_t hl;
+  hdr[0] = 0x81;                            // FIN + text
+  if (len < 126) {
+    hdr[1] = (uint8_t)len;
+    hl = 2;
+  } else {
+    hdr[1] = 126;
+    hdr[2] = (len >> 8) & 0xFF;
+    hdr[3] = len & 0xFF;
+    hl = 4;
+  }
+  for (uint8_t i = 0; i < 4; ++i) {
+    if (!wsClients[i].connected()) continue;
+    wsClients[i].write(hdr, hl);
+    wsClients[i].write((const uint8_t*)msg.c_str(), len);
+  }
+}
+
+// Format ng SongHub: {"action":"...","payload":...}
+void wsAction(const char* action, const char* payloadJson) {
+  String msg = String("{\"action\":\"") + action + "\",\"payload\":" + payloadJson + "}";
+  wsSendText(msg);
+}
+
+// Mapping ng keys sa WiFi mode (row, col mula sa 0)
+void sendWifiKey(uint8_t r, uint8_t c) {
+  if (r == 0 && c == 0) { wsAction("bgv", "null"); return; }
+  if (r == 0 && c == 4) { wsAction("melody", "null"); return; }
+  if (r == 1 && c == 0) { wsAction("vol_up", "null"); return; }
+  if (r == 2 && c == 0) { wsAction("vol_down", "null"); return; }
+  if (r == 1 && c == 4) { wsAction("tempo", "\"up\""); return; }
+  if (r == 2 && c == 4) { wsAction("tempo", "\"down\""); return; }
+  if (r == 3 && c == 0) { wsAction("next", "null"); return; }
+  if (r == 3 && c == 1) { wsAction("stop", "null"); return; }
+  if (r == 3 && c == 2) { wsAction("digit", "\"0\""); return; }
+  if (r == 3 && c == 3) { wsAction("play_pause", "null"); return; }
+  if (r == 3 && c == 4) { wsAction("reserve", "null"); return; }
+  if (c >= 1 && c <= 3 && r <= 2) {          // 1-9 sa R1-R3, C2-C4
+    char d[2] = {(char)('0' + r * 3 + c), 0};
+    String payload = String("\"") + d + "\"";
+    wsAction("digit", payload.c_str());
+  }
+}
+
 // Test: kapag true, laging naka-on ang WiFi kahit may Bluetooth host (sabay na BLE at hotspot).
 constexpr bool WIFI_ALWAYS_ON = false;
 
@@ -303,7 +424,25 @@ void setup() {
     pinMode(colPins[col], INPUT_PULLUP);
   }
 
-  bleKeyboard.begin();
+  // Boot mode: pindutin ang Temp+ (R2C5) habang nagbo-boot para sa WiFi mode
+  for (uint8_t i = 0; i < 5; ++i) {
+    scanMatrix();
+    delay(10);
+  }
+  wifiMode = pressedNow[1][4];
+  Serial.println(wifiMode ? "MODE: WIFI (SongHub)" : "MODE: BLE");
+
+  if (wifiMode) {
+    WiFi.mode(WIFI_AP);
+    WiFi.setSleep(false);
+    WiFi.softAP(AP_SSID, AP_PASS, 6, false, 4);
+    wsServer.begin();
+    Serial.print("WS server: ws://");
+    Serial.print(WiFi.softAPIP());
+    Serial.println(":48080");
+  } else {
+    bleKeyboard.begin();
+  }
 }
 
 void loop() {
@@ -318,7 +457,11 @@ void loop() {
   }
 
   if (textMode && now - lastTextMs >= TEXT_IDLE_MS) textMode = false;
-  updateRadioPriority(now, connected);
+  if (wifiMode) {
+    acceptWsClients();
+  } else {
+    updateRadioPriority(now, connected);
+  }
 
   if (now - lastStatusAt >= 2000) {
     lastStatusAt = now;
@@ -341,9 +484,13 @@ void loop() {
           now - button.changedAt >= DEBOUNCE_MS) {
         button.stablePressed = button.rawPressed;
         if (button.stablePressed) lastActivityMs = now;
-        if (button.stablePressed && connected) {
+        if (button.stablePressed) {
           Serial.printf("Button: row %u, column %u\n", row + 1, col + 1);
-          sendButton(row, col, now);
+          if (wifiMode) {
+            if (wsHasClients()) sendWifiKey(row, col);
+          } else if (connected) {
+            sendButton(row, col, now);
+          }
         }
       }
     }
