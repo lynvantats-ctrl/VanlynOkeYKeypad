@@ -48,7 +48,7 @@ const uint8_t colPins[COL_COUNT] = {5, 6, 7, 8, 9};  // GPIO05-09: output (scann
 // ---------- Function keys para sa BGV, Melody, Reserve ----------
 // Android kilala lang ang F1-F12. Ang F13+ ay hindi umaabot sa app.
 const uint8_t BGV_KEY = KEY_F1;      // BGV
-const uint8_t MELODY_KEY = KEY_F2;   // Melody
+const uint8_t MELODY_KEY = KEY_F7;   // Melody (F7: libre sa SongHub Controls, hindi Netflix)
 const uint8_t RESERVE_KEY = KEY_F3;  // Reserve
 
 // ---------- Key definitions ----------
@@ -387,32 +387,38 @@ void wsAction(const char* action, const char* payloadJson) {
   wsSendText(msg);
 }
 
-// ---------- WiFi command names (SongHub WebSocket) ----------
-// Palitan ang WS_NAME_SET sa 1 kung hindi gumana ang set 0
-constexpr uint8_t WS_NAME_SET = 0;   // 0 = set A, 1 = set B
-
-const char* const CMD_VOL_UP[2][2]   = {{"vol_up",      "null"}, {"volume_up",   "null"}};
-const char* const CMD_VOL_DOWN[2][2] = {{"vol_down",    "null"}, {"volume_down", "null"}};
-const char* const CMD_LEFT[2][2]     = {{"arrow_left",  "null"}, {"left",        "null"}};
-const char* const CMD_UP[2][2]       = {{"arrow_up",    "null"}, {"up",          "null"}};
-const char* const CMD_DOWN[2][2]     = {{"arrow_down",  "null"}, {"down",        "null"}};
-const char* const CMD_RIGHT[2][2]    = {{"arrow_right", "null"}, {"right",       "null"}};
-const char* const CMD_SELECT[2][2]   = {{"select",      "null"}, {"enter",       "null"}};
-
+// Mapping ng keys sa WiFi mode (row, col mula sa 0)
+// Mga posibleng action names para sa key na hindi pa gumagana sa WiFi.
+const char* const C_VOL_UP[][2] = {{"vol_up", "null"}, {"volume", "60"}};
+const char* const C_VOL_DOWN[][2] = {{"vol_down", "null"}, {"volume", "40"}};
 const char* const C_NEXT[][2] = {{"next", "null"}, {"next_song", "null"}};
 const char* const C_STOP[][2] = {{"stop", "null"}, {"sb_stop", "null"}};
+const char* const C_TEMP_UP[][2] = {{"tempo", "\"up\""}, {"tempo", "1"}};
+const char* const C_TEMP_DOWN[][2] = {{"tempo", "\"down\""}, {"tempo", "-1"}};
+const char* const C_RESERVE[][2] = {{"reserve", "null"}, {"reserve", "\"reserve\""}};
+const char* const C_LEFT[][2] = {{"left", "null"}, {"arrow_left", "null"}};
+const char* const C_UP[][2] = {{"up", "null"}, {"arrow_up", "null"}};
+const char* const C_DOWN[][2] = {{"down", "null"}, {"arrow_down", "null"}};
+const char* const C_RIGHT[][2] = {{"right", "null"}, {"arrow_right", "null"}};
+const char* const C_SELECT[][2] = {{"select", "null"}, {"enter", "null"}};
 
 uint8_t candIndex[ROW_COUNT][COL_COUNT];
-
-void sendWsCmd(const char* const (*list)[2]) {
-  wsAction(list[WS_NAME_SET][0], list[WS_NAME_SET][1]);
-}
 
 // Bawat pindot ay susubok ng susunod na candidate. Naka-log sa Serial bilang WS SEND.
 void sendCycled(uint8_t r, uint8_t c, const char* const (*list)[2], uint8_t n) {
   uint8_t i = candIndex[r][c] % n;
   candIndex[r][c] = (i + 1) % n;
   wsAction(list[i][0], list[i][1]);
+}
+
+// Absolute volume level ang gamit ng SongHub na "volume". Tinatandaan natin ang level at inaayos nang paunti-unti.
+void wifiVolumeStep(int delta) {
+  wifiVolume += delta;
+  if (wifiVolume < 0) wifiVolume = 0;
+  if (wifiVolume > 100) wifiVolume = 100;
+  char buf[8];
+  snprintf(buf, sizeof(buf), "%d", wifiVolume);
+  wsAction("volume", buf);
 }
 
 // Naka-type na numero sa WiFi mode. Ipinapadala kasama ng Reserve bilang payload.
@@ -426,21 +432,11 @@ void wifiDigitAppend(char d) {
 }
 
 void sendWifiKey(uint8_t r, uint8_t c) {
-  // Volume Up (R2 C1) at Volume Down (R3 C1)
-  if (r == 1 && c == 0) { sendWsCmd(CMD_VOL_UP);   return; }
-  if (r == 2 && c == 0) { sendWsCmd(CMD_VOL_DOWN); return; }
-
-  // Arrows at OK/Select (R5)
-  if (r == 4 && c == 0) { sendWsCmd(CMD_LEFT);   return; }
-  if (r == 4 && c == 1) { sendWsCmd(CMD_UP);     return; }
-  if (r == 4 && c == 2) { sendWsCmd(CMD_SELECT); return; }
-  if (r == 4 && c == 3) { sendWsCmd(CMD_DOWN);   return; }
-  if (r == 4 && c == 4) { sendWsCmd(CMD_RIGHT);  return; }
-
-  // Iba pang control keys
   if (r == 0 && c == 0) { wsAction("bgv", "null"); return; }
   if (r == 0 && c == 4) { wsAction("melody", "null"); return; }
   if (r == 3 && c == 3) { wsAction("play_pause", "null"); return; }
+  if (r == 1 && c == 0) { wsAction("vol_up", "null"); return; }
+  if (r == 2 && c == 0) { wsAction("vol_down", "null"); return; }
   if (r == 1 && c == 4) { wsAction("tempo", "1"); return; }
   if (r == 2 && c == 4) { wsAction("tempo", "-1"); return; }
   if (r == 3 && c == 0) { sendCycled(r, c, C_NEXT, 2); return; }
@@ -457,9 +453,12 @@ void sendWifiKey(uint8_t r, uint8_t c) {
     wifiDigits[0] = 0;
     return;
   }
-
-  // Numero 1-9 sa R1-R3, C2-C4
-  if (c >= 1 && c <= 3 && r <= 2) {
+  if (r == 4 && c == 0) { wsAction("left", "null"); return; }
+  if (r == 4 && c == 1) { wsAction("up", "null"); return; }
+  if (r == 4 && c == 2) { wsAction("select", "null"); return; }
+  if (r == 4 && c == 3) { wsAction("down", "null"); return; }
+  if (r == 4 && c == 4) { wsAction("right", "null"); return; }
+  if (c >= 1 && c <= 3 && r <= 2) {          // 1-9 sa R1-R3, C2-C4
     char d[2] = {(char)('0' + r * 3 + c), 0};
     wifiDigitAppend(d[0]);
     String payload = String("\"") + d + "\"";
