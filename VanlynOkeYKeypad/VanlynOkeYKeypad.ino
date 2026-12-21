@@ -341,7 +341,7 @@ void wsClientLoop(uint32_t now, uint32_t lastPressMs) {
   WsSlot& s = wsSlots[i];
   s.client.stop();
   if (wsConnect(WS_FIRST_HOST + i, s.client)) {
-    Serial.printf("SongHub connected: 192.168.4.%u:%u\n", WS_FIRST_HOST + i, SONGHUB_PORT);
+    Serial.printf("SongHub WS CONNECTED: 192.168.4.%u:%u\n", WS_FIRST_HOST + i, SONGHUB_PORT);
   }
 }
 
@@ -391,10 +391,11 @@ void wsAction(const char* action, const char* payloadJson) {
 }
 
 // SongHub navigation key commands.
-// Android key codes follow the user's supplied SongHub mapping (ENTER=66).
+// Android key codes: LEFT=21, UP=19, CENTER/OK=23, DOWN=20, RIGHT=22.
 // Send a complete key press (down + up) for each physical button tap.
 // The JSON envelope remains the SongHub format: {"action":"...","payload":...}.
 void wsSendAndroidKey(uint8_t androidKeyCode) {
+  Serial.printf("WiFi keycode press: %u\n", androidKeyCode);
   char payload[8];
   snprintf(payload, sizeof(payload), "%u", androidKeyCode);
   wsAction("key_down", payload);
@@ -419,37 +420,39 @@ void wifiDigitAppend(char d) {
 }
 
 void sendWifiKey(uint8_t r, uint8_t c) {
-  // WiFi hotspot sends Android KeyEvent key codes from the supplied mapping.
-  // Each tap is sent as key_down followed by key_up.
-  // Row 1: BGV, 1, 2, 3, Melody
+  // All Wi-Fi keypad buttons use the Android key codes supplied by the user.
+  // Each press is sent as a key_down + key_up WebSocket pair.
+  // Matrix rows/columns match the physical 5x5 keypad.
+
+  // Row 1: BGV, 1, 2, 3, MELODY (F7)
   if (r == 0 && c == 0) { wsSendAndroidKey(131); return; } // BGV
   if (r == 0 && c == 1) { wsSendAndroidKey(8); return; }   // 1
   if (r == 0 && c == 2) { wsSendAndroidKey(9); return; }   // 2
   if (r == 0 && c == 3) { wsSendAndroidKey(10); return; }  // 3
-  if (r == 0 && c == 4) { wsSendAndroidKey(137); return; } // Melody F7
+  if (r == 0 && c == 4) { wsSendAndroidKey(137); return; } // MELODY F7
 
-  // Row 2: Volume Up, 4, 5, 6, Tempo Up
+  // Row 2: Volume Up, 4, 5, 6, TEMPO UP (F6)
   if (r == 1 && c == 0) { wifiVolumeStep(1); return; }
   if (r == 1 && c == 1) { wsSendAndroidKey(11); return; }  // 4
   if (r == 1 && c == 2) { wsSendAndroidKey(12); return; }  // 5
   if (r == 1 && c == 3) { wsSendAndroidKey(13); return; }  // 6
-  if (r == 1 && c == 4) { wsSendAndroidKey(136); return; } // Tempo Up F6
+  if (r == 1 && c == 4) { wsSendAndroidKey(136); return; } // TEMPO UP F6
 
-  // Row 3: Volume Down, 7, 8, 9, Tempo Down
+  // Row 3: Volume Down, 7, 8, 9, TEMPO DOWN (F5)
   if (r == 2 && c == 0) { wifiVolumeStep(-1); return; }
   if (r == 2 && c == 1) { wsSendAndroidKey(14); return; }  // 7
   if (r == 2 && c == 2) { wsSendAndroidKey(15); return; }  // 8
   if (r == 2 && c == 3) { wsSendAndroidKey(16); return; }  // 9
-  if (r == 2 && c == 4) { wsSendAndroidKey(135); return; } // Tempo Down F5
+  if (r == 2 && c == 4) { wsSendAndroidKey(135); return; } // TEMPO DOWN F5
 
-  // Row 4: Media Next, Media Stop, 0, Play/Pause, Reserve
+  // Row 4: MEDIA_NEXT, MEDIA_STOP, 0, MEDIA_PLAY_PAUSE, RESERVE (F3)
   if (r == 3 && c == 0) { wsSendAndroidKey(87); return; }  // MEDIA_NEXT
   if (r == 3 && c == 1) { wsSendAndroidKey(86); return; }  // MEDIA_STOP
   if (r == 3 && c == 2) { wsSendAndroidKey(7); return; }   // 0
   if (r == 3 && c == 3) { wsSendAndroidKey(85); return; }  // MEDIA_PLAY_PAUSE
-  if (r == 3 && c == 4) { wsSendAndroidKey(133); return; } // Reserve F3
+  if (r == 3 && c == 4) { wsSendAndroidKey(133); return; } // RESERVE F3
 
-  // Row 5: DPAD Left, Up, Enter, Down, Right
+  // Row 5: DPAD_LEFT, DPAD_UP, ENTER, DPAD_DOWN, DPAD_RIGHT
   if (r == 4 && c == 0) { wsSendAndroidKey(21); return; }  // DPAD_LEFT
   if (r == 4 && c == 1) { wsSendAndroidKey(19); return; }  // DPAD_UP
   if (r == 4 && c == 2) { wsSendAndroidKey(66); return; }  // ENTER
