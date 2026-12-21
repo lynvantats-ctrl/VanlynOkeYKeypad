@@ -422,12 +422,29 @@ void wifiDigitAppend(char d) {
   }
 }
 
+// Volume test: bawat pindot ay sumusubok ng susunod na candidate.
+// 0 = vol_up/vol_down (walang payload), 1 = volume <level>, 2 = sb_volume <level>.
+uint8_t volCand[2] = {0, 0};
+void sendVolume(bool up) {
+  uint8_t &idx = up ? volCand[0] : volCand[1];
+  uint8_t i = idx % 3;
+  idx = (idx + 1) % 3;
+  wifiVolume += up ? 5 : -5;
+  if (wifiVolume < 0) wifiVolume = 0;
+  if (wifiVolume > 100) wifiVolume = 100;
+  char buf[8];
+  snprintf(buf, sizeof(buf), "%d", wifiVolume);
+  if (i == 0) wsAction(up ? "vol_up" : "vol_down", "null");
+  else if (i == 1) wsAction("volume", buf);
+  else wsAction("sb_volume", buf);
+}
+
 void sendWifiKey(uint8_t r, uint8_t c) {
   if (r == 0 && c == 0) { wsAction("bgv", "null"); return; }
   if (r == 0 && c == 4) { wsAction("melody", "null"); return; }
   if (r == 3 && c == 3) { wsAction("play_pause", "null"); return; }
-  if (r == 1 && c == 0) { wsAction("vol_up", "null"); return; }
-  if (r == 2 && c == 0) { wsAction("vol_down", "null"); return; }
+  if (r == 1 && c == 0) { sendVolume(true); return; }
+  if (r == 2 && c == 0) { sendVolume(false); return; }
   if (r == 1 && c == 4) { wsAction("tempo", "1"); return; }
   if (r == 2 && c == 4) { wsAction("tempo", "-1"); return; }
   if (r == 3 && c == 0) { wsAction("next", "null"); return; }
