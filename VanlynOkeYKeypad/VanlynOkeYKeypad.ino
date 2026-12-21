@@ -381,34 +381,25 @@ void wsSendText(const String& msg) {
 }
 
 // Format ng SongHub: {"action":"...","payload":...}
+// Navigation uses key_down/key_up with Android DPAD key-code payloads (19-23).
+// Note: confirm support against the exact SongHub server build; this command
+// path is prepared in the keypad, but a live server test is still required.
 void wsAction(const char* action, const char* payloadJson) {
   String msg = String("{\"action\":\"") + action + "\",\"payload\":" + payloadJson + "}";
   Serial.printf("WS SEND: %s\n", msg.c_str());
   wsSendText(msg);
 }
 
-// Mapping ng keys sa WiFi mode (row, col mula sa 0)
-// Mga posibleng action names para sa key na hindi pa gumagana sa WiFi.
-const char* const C_VOL_UP[][2] = {{"vol_up", "null"}, {"volume", "60"}};
-const char* const C_VOL_DOWN[][2] = {{"vol_down", "null"}, {"volume", "40"}};
-const char* const C_NEXT[][2] = {{"next", "null"}, {"next_song", "null"}};
-const char* const C_STOP[][2] = {{"stop", "null"}, {"sb_stop", "null"}};
-const char* const C_TEMP_UP[][2] = {{"tempo", "\"up\""}, {"tempo", "1"}};
-const char* const C_TEMP_DOWN[][2] = {{"tempo", "\"down\""}, {"tempo", "-1"}};
-const char* const C_RESERVE[][2] = {{"reserve", "null"}, {"reserve", "\"reserve\""}};
-const char* const C_LEFT[][2] = {{"left", "null"}, {"arrow_left", "null"}};
-const char* const C_UP[][2] = {{"up", "null"}, {"arrow_up", "null"}};
-const char* const C_DOWN[][2] = {{"down", "null"}, {"arrow_down", "null"}};
-const char* const C_RIGHT[][2] = {{"right", "null"}, {"arrow_right", "null"}};
-const char* const C_SELECT[][2] = {{"select", "null"}, {"enter", "null"}};
-
-uint8_t candIndex[ROW_COUNT][COL_COUNT];
-
-// Bawat pindot ay susubok ng susunod na candidate. Naka-log sa Serial bilang WS SEND.
-void sendCycled(uint8_t r, uint8_t c, const char* const (*list)[2], uint8_t n) {
-  uint8_t i = candIndex[r][c] % n;
-  candIndex[r][c] = (i + 1) % n;
-  wsAction(list[i][0], list[i][1]);
+// SongHub navigation key commands.
+// Android key codes: LEFT=21, UP=19, CENTER/OK=23, DOWN=20, RIGHT=22.
+// Send a complete key press (down + up) for each physical button tap.
+// The JSON envelope remains the SongHub format: {"action":"...","payload":...}.
+void wsSendAndroidKey(uint8_t androidKeyCode) {
+  char payload[8];
+  snprintf(payload, sizeof(payload), "%u", androidKeyCode);
+  wsAction("key_down", payload);
+  delay(12);
+  wsAction("key_up", payload);
 }
 
 // Absolute volume level ang gamit ng SongHub na "volume". Tinatandaan natin ang level at inaayos nang paunti-unti.
@@ -439,8 +430,8 @@ void sendWifiKey(uint8_t r, uint8_t c) {
   if (r == 2 && c == 0) { wsAction("vol_down", "null"); return; }
   if (r == 1 && c == 4) { wsAction("tempo", "1"); return; }
   if (r == 2 && c == 4) { wsAction("tempo", "-1"); return; }
-  if (r == 3 && c == 0) { sendCycled(r, c, C_NEXT, 2); return; }
-  if (r == 3 && c == 1) { sendCycled(r, c, C_STOP, 2); return; }
+  if (r == 3 && c == 0) { wsAction("next", "null"); return; }
+  if (r == 3 && c == 1) { wsAction("stop", "null"); return; }
   if (r == 3 && c == 2) { wifiDigitAppend('0'); wsAction("digit", "\"0\""); return; }
   if (r == 3 && c == 4) {
     if (wifiDigitLen > 0) {
@@ -453,11 +444,12 @@ void sendWifiKey(uint8_t r, uint8_t c) {
     wifiDigits[0] = 0;
     return;
   }
-  if (r == 4 && c == 0) { wsAction("left", "null"); return; }
-  if (r == 4 && c == 1) { wsAction("up", "null"); return; }
-  if (r == 4 && c == 2) { wsAction("select", "null"); return; }
-  if (r == 4 && c == 3) { wsAction("down", "null"); return; }
-  if (r == 4 && c == 4) { wsAction("right", "null"); return; }
+  // Navigation row: dedicated Android key-down/key-up commands.
+  if (r == 4 && c == 0) { wsSendAndroidKey(21); return; } // Arrow Left
+  if (r == 4 && c == 1) { wsSendAndroidKey(19); return; } // Arrow Up
+  if (r == 4 && c == 2) { wsSendAndroidKey(23); return; } // OK / Select
+  if (r == 4 && c == 3) { wsSendAndroidKey(20); return; } // Arrow Down
+  if (r == 4 && c == 4) { wsSendAndroidKey(22); return; } // Arrow Right
   if (c >= 1 && c <= 3 && r <= 2) {          // 1-9 sa R1-R3, C2-C4
     char d[2] = {(char)('0' + r * 3 + c), 0};
     wifiDigitAppend(d[0]);
