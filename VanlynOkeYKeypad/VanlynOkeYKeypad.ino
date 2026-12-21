@@ -11,7 +11,7 @@
 #include "mbedtls/base64.h"
 #include <string.h>
 
-BleKeyboard bleKeyboard("VanlynOkeY Keypad", "Jovanie and Eddielyn", 100);
+BleKeyboard bleKeyboard("VanlynOkeY Keypad BT", "VanlynOkeY", 100);
 
 // ---------- WiFi hotspot (fallback) ----------
 const char* AP_SSID = "VanlynOkeYSpot";
@@ -239,7 +239,7 @@ void scanMatrix() {
 // ---------- WiFi mode: keypad ay WebSocket CLIENT ng SongHub (phone at Android TV) ----------
 // Ang SongHub app ang server (Remote Broadcasting): ws://<IP ng device>:<port>
 // Kumokonekta ang keypad sa 192.168.4.2 hanggang .10 sa port na ito.
-constexpr uint16_t SONGHUB_PORT = 48083;   // dapat tumugma sa "Server Port" ng SongHub
+constexpr uint16_t SONGHUB_PORT = 48080;   // port na ginagamit ng SongHub WebRemote sa APK
 constexpr uint8_t WS_FIRST_HOST = 2;
 constexpr uint8_t WS_LAST_HOST = 10;
 constexpr uint8_t WS_SLOTS = WS_LAST_HOST - WS_FIRST_HOST + 1;
@@ -381,9 +381,9 @@ void wsSendText(const String& msg) {
 }
 
 // Format ng SongHub: {"action":"...","payload":...}
-// Navigation uses key_down/key_up with Android DPAD key-code payloads (19-23).
-// Note: confirm support against the exact SongHub server build; this command
-// path is prepared in the keypad, but a live server test is still required.
+// Navigation key_down/key_up messages are retained as a compatibility attempt.
+// The supplied APK WebRemote source does not document these navigation actions;
+// confirm on the actual SongHub server before relying on WiFi navigation.
 void wsAction(const char* action, const char* payloadJson) {
   String msg = String("{\"action\":\"") + action + "\",\"payload\":" + payloadJson + "}";
   Serial.printf("WS SEND: %s\n", msg.c_str());
@@ -391,7 +391,7 @@ void wsAction(const char* action, const char* payloadJson) {
 }
 
 // SongHub navigation key commands.
-// Android key codes: LEFT=21, UP=19, CENTER/OK=23, DOWN=20, RIGHT=22.
+// Android key codes follow the user's supplied SongHub mapping (ENTER=66).
 // Send a complete key press (down + up) for each physical button tap.
 // The JSON envelope remains the SongHub format: {"action":"...","payload":...}.
 void wsSendAndroidKey(uint8_t androidKeyCode) {
@@ -402,14 +402,10 @@ void wsSendAndroidKey(uint8_t androidKeyCode) {
   wsAction("key_up", payload);
 }
 
-// Absolute volume level ang gamit ng SongHub na "volume". Tinatandaan natin ang level at inaayos nang paunti-unti.
+// SongHub WebRemote uses relative volume steps: +10 / -10.
 void wifiVolumeStep(int delta) {
-  wifiVolume += delta;
-  if (wifiVolume < 0) wifiVolume = 0;
-  if (wifiVolume > 100) wifiVolume = 100;
-  char buf[8];
-  snprintf(buf, sizeof(buf), "%d", wifiVolume);
-  wsAction("volume", buf);
+  const int step = (delta > 0) ? 10 : -10;
+  wsAction("volume", step > 0 ? "10" : "-10");
 }
 
 // Naka-type na numero sa WiFi mode. Ipinapadala kasama ng Reserve bilang payload.
@@ -423,39 +419,42 @@ void wifiDigitAppend(char d) {
 }
 
 void sendWifiKey(uint8_t r, uint8_t c) {
-  if (r == 0 && c == 0) { wsAction("bgv", "null"); return; }
-  if (r == 0 && c == 4) { wsAction("melody", "null"); return; }
-  if (r == 3 && c == 3) { wsAction("play_pause", "null"); return; }
-  if (r == 1 && c == 0) { wsSendAndroidKey(24); return; } // VOLUME_UP
-  if (r == 2 && c == 0) { wsSendAndroidKey(25); return; } // VOLUME_DOWN
-  if (r == 1 && c == 4) { wsAction("tempo", "1"); return; }
-  if (r == 2 && c == 4) { wsAction("tempo", "-1"); return; }
-  if (r == 3 && c == 0) { wsAction("next", "null"); return; }
-  if (r == 3 && c == 1) { wsAction("stop", "null"); return; }
-  if (r == 3 && c == 2) { wifiDigitAppend('0'); wsAction("digit", "\"0\""); return; }
-  if (r == 3 && c == 4) {
-    if (wifiDigitLen > 0) {
-      String p = String("\"") + wifiDigits + "\"";
-      wsAction("reserve", p.c_str());
-    } else {
-      wsAction("reserve", "null");
-    }
-    wifiDigitLen = 0;
-    wifiDigits[0] = 0;
-    return;
-  }
-  // Navigation row: dedicated Android key-down/key-up commands.
-  if (r == 4 && c == 0) { wsSendAndroidKey(21); return; } // Arrow Left
-  if (r == 4 && c == 1) { wsSendAndroidKey(19); return; } // Arrow Up
-  if (r == 4 && c == 2) { wsSendAndroidKey(66); return; } // ENTER (OK / Select)
-  if (r == 4 && c == 3) { wsSendAndroidKey(20); return; } // Arrow Down
-  if (r == 4 && c == 4) { wsSendAndroidKey(22); return; } // Arrow Right
-  if (c >= 1 && c <= 3 && r <= 2) {          // 1-9 sa R1-R3, C2-C4
-    char d[2] = {(char)('0' + r * 3 + c), 0};
-    wifiDigitAppend(d[0]);
-    String payload = String("\"") + d + "\"";
-    wsAction("digit", payload.c_str());
-  }
+  // WiFi hotspot sends Android KeyEvent key codes from the supplied mapping.
+  // Each tap is sent as key_down followed by key_up.
+  // Row 1: BGV, 1, 2, 3, Melody
+  if (r == 0 && c == 0) { wsSendAndroidKey(131); return; } // BGV
+  if (r == 0 && c == 1) { wsSendAndroidKey(8); return; }   // 1
+  if (r == 0 && c == 2) { wsSendAndroidKey(9); return; }   // 2
+  if (r == 0 && c == 3) { wsSendAndroidKey(10); return; }  // 3
+  if (r == 0 && c == 4) { wsSendAndroidKey(137); return; } // Melody F7
+
+  // Row 2: Volume Up, 4, 5, 6, Tempo Up
+  if (r == 1 && c == 0) { wifiVolumeStep(1); return; }
+  if (r == 1 && c == 1) { wsSendAndroidKey(11); return; }  // 4
+  if (r == 1 && c == 2) { wsSendAndroidKey(12); return; }  // 5
+  if (r == 1 && c == 3) { wsSendAndroidKey(13); return; }  // 6
+  if (r == 1 && c == 4) { wsSendAndroidKey(136); return; } // Tempo Up F6
+
+  // Row 3: Volume Down, 7, 8, 9, Tempo Down
+  if (r == 2 && c == 0) { wifiVolumeStep(-1); return; }
+  if (r == 2 && c == 1) { wsSendAndroidKey(14); return; }  // 7
+  if (r == 2 && c == 2) { wsSendAndroidKey(15); return; }  // 8
+  if (r == 2 && c == 3) { wsSendAndroidKey(16); return; }  // 9
+  if (r == 2 && c == 4) { wsSendAndroidKey(135); return; } // Tempo Down F5
+
+  // Row 4: Media Next, Media Stop, 0, Play/Pause, Reserve
+  if (r == 3 && c == 0) { wsSendAndroidKey(87); return; }  // MEDIA_NEXT
+  if (r == 3 && c == 1) { wsSendAndroidKey(86); return; }  // MEDIA_STOP
+  if (r == 3 && c == 2) { wsSendAndroidKey(7); return; }   // 0
+  if (r == 3 && c == 3) { wsSendAndroidKey(85); return; }  // MEDIA_PLAY_PAUSE
+  if (r == 3 && c == 4) { wsSendAndroidKey(133); return; } // Reserve F3
+
+  // Row 5: DPAD Left, Up, Enter, Down, Right
+  if (r == 4 && c == 0) { wsSendAndroidKey(21); return; }  // DPAD_LEFT
+  if (r == 4 && c == 1) { wsSendAndroidKey(19); return; }  // DPAD_UP
+  if (r == 4 && c == 2) { wsSendAndroidKey(66); return; }  // ENTER
+  if (r == 4 && c == 3) { wsSendAndroidKey(20); return; }  // DPAD_DOWN
+  if (r == 4 && c == 4) { wsSendAndroidKey(22); return; }  // DPAD_RIGHT
 }
 
 // Test: kapag true, laging naka-on ang WiFi kahit may Bluetooth host (sabay na BLE at hotspot).
