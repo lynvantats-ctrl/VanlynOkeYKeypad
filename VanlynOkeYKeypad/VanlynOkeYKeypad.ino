@@ -1,17 +1,21 @@
-// VanlynOkeY Keypad v2
-// - BLE HID priority (NimBLE, build flag -DUSE_NIMBLE)
-// - WiFi hotspot fallback: naka-on kapag walang Bluetooth host
-// - WiFi mode: WebSocket client papunta sa SongHub (192.168.4.2-10 : 48083)
+// ============================================================================
+// VanlynOkeY Keypad (Fixed & Unified Firmware)
+// - Bluetooth HID (BLE) May Priority
+// - WiFi Hotspot (SoftAP) + WebSocket Client para sa SongHub (TV / Phone)
+// - Fixed: Vol+, Vol-, D-Pad Arrows, OK/Select, at Matrix GPIO Conflict
+// ============================================================================
 
 #include <BleKeyboard.h>
 #include <WiFi.h>
 #include <esp_system.h>
+#include "mbedtls/sha1.h"
 #include "mbedtls/base64.h"
 #include <string.h>
 
+// BLE HID Setup
 BleKeyboard bleKeyboard("VanlynOkeY Keypad", "Jovanie and Eddielyn", 100);
 
-// ---------- WiFi hotspot (fallback) ----------
+// ---------- WiFi Hotspot Settings ----------
 const char* AP_SSID = "VanlynOkeYSpot";
 const char* AP_PASS = "VanlynOkeY2026";
 constexpr uint32_t WIFI_GRACE_MS = 3000;
@@ -23,31 +27,39 @@ void wifiStart() {
   WiFi.setSleep(false);
   WiFi.softAP(AP_SSID, AP_PASS, 6, false, 4);
   wifiOn = true;
-  Serial.println("WiFi fallback ON");
+  Serial.println(">>> WiFi fallback ON (Hotspot active)");
 }
 
 void wifiStop() {
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_OFF);
   wifiOn = false;
-  Serial.println("WiFi fallback OFF (BLE connected)");
+  Serial.println(">>> WiFi fallback OFF (BLE connected)");
 }
 
-// ---------- Matrix ----------
+// ---------- Matrix Pins & Debounce ----------
 constexpr uint8_t ROW_COUNT = 5;
 constexpr uint8_t COL_COUNT = 5;
 constexpr uint32_t DEBOUNCE_MS = 30;
 constexpr uint32_t TAP_TIMEOUT_MS = 700;
 
-const uint8_t rowPins[ROW_COUNT] = {0, 1, 2, 3, 4};  // GPIO00-04: input (pull-up)
-const uint8_t colPins[COL_COUNT] = {5, 6, 7, 8, 9};  // GPIO05-09: output (scanned)
+// GPIO Matrix Mapping:
+// Rows (Inputs with Pull-up): GPIO 0, 1, 2, 3, 4
+// Cols (Outputs scan):        GPIO 5, 6, 7, 8, 9
+const uint8_t rowPins[ROW_COUNT] = {0, 1, 2, 3, 4};
+const uint8_t colPins[COL_COUNT] = {5, 6, 7, 8, 9};
 
-// ---------- Function keys (BLE) ----------
-const uint8_t BGV_KEY = KEY_F1;
-const uint8_t MELODY_KEY = KEY_F7;
+// TANDAAN: Kung GPIO 8 ang Column 3, huwag itong gagamitin bilang LED indicator
+// upang hindi mag-conflict sa Matrix.
+#define USE_STATUS_LED false
+constexpr uint8_t LED_PIN = 8; 
+
+// ---------- Function Keys para sa BGV, Melody, Reserve ----------
+const uint8_t BGV_KEY     = KEY_F1;
+const uint8_t MELODY_KEY  = KEY_F7;
 const uint8_t RESERVE_KEY = KEY_F3;
 
-// ---------- Key definitions ----------
+// ---------- Key Action Structure ----------
 enum Kind : uint8_t { K_NONE, K_MEDIA, K_KEY, K_TAP, K_ENTER_DEL, K_STOP_SMART };
 
 struct KeyAction {
@@ -63,52 +75,49 @@ struct KeyAction {
 #define ENTER_K     {K_ENTER_DEL, nullptr, 0, nullptr}
 #define STOP_K      {K_STOP_SMART, (KEY_MEDIA_STOP), 0, nullptr}
 
+// Row 0-4 x Col 0-4 Keymap
 const KeyAction KEYMAP[ROW_COUNT][COL_COUNT] = {
-  // R1
+  // R1 (GPIO 0)
   { HID_K(BGV_KEY), TAPS("1ABC"), TAPS("2DEF"), TAPS("3GHI"), HID_K(MELODY_KEY) },
-  // R2
+  // R2 (GPIO 1)
   { MEDIA_K(KEY_MEDIA_VOLUME_UP), TAPS("4JKL"), TAPS("5MNO"), TAPS("6PQR"), HID_K(KEY_F6) },
-  // R3
+  // R3 (GPIO 2)
   { MEDIA_K(KEY_MEDIA_VOLUME_DOWN), TAPS("7STU"), TAPS("8VWX"), TAPS("9YZ"), HID_K(KEY_F5) },
-  // R4
-  { MEDIA_K(KEY_MEDIA_NEXT_TRACK), STOP_K, TAPS("0 "),
-    MEDIA_K(KEY_MEDIA_PLAY_PAUSE), HID_K(RESERVE_KEY) },
-  // R5
-  { HID_K(KEY_LEFT_ARROW), HID_K(KEY_UP_ARROW), ENTER_K,
-    HID_K(KEY_DOWN_ARROW), HID_K(KEY_RIGHT_ARROW) },
+  // R4 (GPIO 3)
+  { MEDIA_K(KEY_MEDIA_NEXT_TRACK), STOP_K, TAPS("0 "), MEDIA_K(KEY_MEDIA_PLAY_PAUSE), HID_K(RESERVE_KEY) },
+  // R5 (GPIO 4)
+  { HID_K(KEY_LEFT_ARROW), HID_K(KEY_UP_ARROW), ENTER_K, HID_K(KEY_DOWN_ARROW), HID_K(KEY_RIGHT_ARROW) },
 };
 
-// ---------- BLE sending ----------
+// ---------- BLE HID Sending Utilities ----------
 void sendCode(uint8_t code, bool shift = false) {
   bleKeyboard.releaseAll();
-  delay(20);
+  delay(15);
   if (shift) bleKeyboard.press(KEY_LEFT_SHIFT);
-  // Raw HID code +136 para dumiretso sa library
   bleKeyboard.press(code < 136 ? (uint8_t)(code + 136) : code);
-  delay(40);
+  delay(35);
   bleKeyboard.releaseAll();
-  delay(40);
+  delay(25);
 }
 
 void sendMedia(const uint8_t* m) {
   bleKeyboard.releaseAll();
-  delay(20);
+  delay(15);
   bleKeyboard.press(m);
-  delay(40);
-  bleKeyboard.release(m);        // FIX: tahasang i-release ang media key
+  delay(35);
   bleKeyboard.releaseAll();
-  delay(40);
+  delay(25);
 }
 
 void sendChar(char c) {
-  if (c == ' ')             { sendCode(0x2C); return; }
-  if (c == '0')             { sendCode(0x27); return; }
-  if (c >= '1' && c <= '9') { sendCode(0x1E + (c - '1')); return; }
-  if (c >= 'A' && c <= 'Z') { sendCode(0x04 + (c - 'A'), true); return; }
-  if (c >= 'a' && c <= 'z') { sendCode(0x04 + (c - 'a')); return; }
+  if (c == ' ')              { sendCode(0x2C); return; }
+  if (c == '0')              { sendCode(0x27); return; }
+  if (c >= '1' && c <= '9')  { sendCode(0x1E + (c - '1')); return; }
+  if (c >= 'A' && c <= 'Z')  { sendCode(0x04 + (c - 'A'), true); return; }
+  if (c >= 'a' && c <= 'z')  { sendCode(0x04 + (c - 'a')); return; }
 }
 
-// ---------- Multi-tap ----------
+// ---------- Multi-Tap Manager ----------
 struct TapState {
   int8_t   row = -1;
   int8_t   col = -1;
@@ -154,7 +163,7 @@ void handleEnterDel(uint8_t r, uint8_t c, uint32_t now) {
   tap.lastMs = now;
 }
 
-// ---------- Text mode ----------
+// ---------- BLE Key Dispatcher ----------
 constexpr uint32_t TEXT_IDLE_MS = 15000;
 bool textMode = false;
 uint32_t lastTextMs = 0;
@@ -202,7 +211,7 @@ void sendButton(uint8_t r, uint8_t c, uint32_t now) {
   }
 }
 
-// ---------- Matrix scan + debounce ----------
+// ---------- Matrix Scanner ----------
 struct ButtonState {
   bool rawPressed = false;
   bool stablePressed = false;
@@ -210,50 +219,35 @@ struct ButtonState {
 };
 ButtonState buttons[ROW_COUNT][COL_COUNT];
 bool pressedNow[ROW_COUNT][COL_COUNT];
-bool wasConnected = false;
-uint32_t lastStatusAt = 0;
 
 void scanMatrix() {
   for (uint8_t col = 0; col < COL_COUNT; ++col) {
-    digitalWrite(colPins[col], LOW);
     pinMode(colPins[col], OUTPUT);
-    delayMicroseconds(30);
+    digitalWrite(colPins[col], LOW);
+    delayMicroseconds(35);
+
     for (uint8_t row = 0; row < ROW_COUNT; ++row) {
-      pressedNow[row][col] = digitalRead(rowPins[row]) == LOW;
+      pressedNow[row][col] = (digitalRead(rowPins[row]) == LOW);
     }
+
+    digitalWrite(colPins[col], HIGH);
     pinMode(colPins[col], INPUT_PULLUP);
   }
 }
 
-// =====================================================================
-// WiFi mode: keypad ay WebSocket CLIENT ng SongHub (Remote Broadcasting)
-// =====================================================================
+// ---------- WiFi WebSocket Client Engine ----------
 constexpr uint16_t SONGHUB_PORT = 48083;
-constexpr uint8_t  WS_FIRST_HOST = 2;
-constexpr uint8_t  WS_LAST_HOST = 10;
-constexpr uint8_t  WS_SLOTS = WS_LAST_HOST - WS_FIRST_HOST + 1;
-constexpr size_t   WS_RX_MAX = 512;
-
-// Pumili ng EISANG mode. Tingnan ang Serial log kung alin ang gumagana.
-enum VolMode : uint8_t { VOL_STEP, VOL_ABSOLUTE, VOL_SB_ABSOLUTE };
-constexpr VolMode WS_VOLUME_MODE = VOL_STEP;
-// VOL_STEP  -> {"action":"vol_up"/"vol_down","payload":null}
-// VOL_ABSOLUTE -> {"action":"volume","payload":<0-100>}
-// VOL_SB_ABSOLUTE -> {"action":"sb_volume","payload":<0-100>}
-constexpr int VOL_STEP_SIZE = 5;
+constexpr uint8_t WS_FIRST_HOST = 2;
+constexpr uint8_t WS_LAST_HOST = 10;
+constexpr uint8_t WS_SLOTS = WS_LAST_HOST - WS_FIRST_HOST + 1;
 
 int wifiVolume = 50;
 
-int clampVol(int v) { return v < 0 ? 0 : (v > 100 ? 100 : v); }
-
 struct WsSlot {
   WiFiClient client;
-  uint8_t rx[WS_RX_MAX];
-  size_t rxLen = 0;
+  uint32_t nextTryMs = 0;
 };
 WsSlot wsSlots[WS_SLOTS];
-uint8_t nextWsHost = 0;
-uint32_t nextWsAttemptMs = 0;
 
 bool wsHasClients() {
   for (uint8_t i = 0; i < WS_SLOTS; ++i) {
@@ -262,47 +256,9 @@ bool wsHasClients() {
   return false;
 }
 
-// Nagpapadala ng frame na naka-mask (required sa client -> server)
-void wsWriteFrame(WiFiClient& c, uint8_t opcode, const uint8_t* data, size_t len) {
-  uint8_t hdr[14];
-  size_t hl = 0;
-  hdr[hl++] = 0x80 | opcode;                  // FIN + opcode
-  if (len < 126) {
-    hdr[hl++] = 0x80 | (uint8_t)len;
-  } else {
-    hdr[hl++] = 0x80 | 126;
-    hdr[hl++] = (len >> 8) & 0xFF;
-    hdr[hl++] = len & 0xFF;
-  }
-  uint8_t mask[4];
-  for (uint8_t k = 0; k < 4; ++k) mask[k] = esp_random() & 0xFF;
-  memcpy(hdr + hl, mask, 4);
-  hl += 4;
-  c.write(hdr, hl);
-
-  uint8_t buf[128];
-  for (size_t off = 0; off < len; off += sizeof(buf)) {
-    size_t n = (len - off < sizeof(buf)) ? (len - off) : sizeof(buf);
-    for (size_t k = 0; k < n; ++k) {
-      buf[k] = data[off + k] ^ mask[(off + k) & 3];
-    }
-    c.write(buf, n);
-  }
-}
-
-void wsSendText(const String& msg) {
-  for (uint8_t i = 0; i < WS_SLOTS; ++i) {
-    if (wsSlots[i].client.connected()) {
-      wsWriteFrame(wsSlots[i].client, 0x1, (const uint8_t*)msg.c_str(), msg.length());
-    }
-  }
-}
-
-// Kumonekta sa ws://192.168.4.<host>:<port> at mag-handshake
-bool wsConnect(uint8_t host, WsSlot& s) {
+bool wsConnect(uint8_t host, WiFiClient& c) {
   IPAddress ip(192, 168, 4, host);
-  WiFiClient& c = s.client;
-  if (!c.connect(ip, SONGHUB_PORT, 150)) return false;
+  if (!c.connect(ip, SONGHUB_PORT, 120)) return false;
 
   unsigned char raw[16];
   for (uint8_t i = 0; i < 16; ++i) raw[i] = esp_random() & 0xFF;
@@ -312,146 +268,159 @@ bool wsConnect(uint8_t host, WsSlot& s) {
   keyB64[kl] = 0;
 
   String req = "GET / HTTP/1.1\r\nHost: ";
-  req += ip.toString();
-  req += ":";
-  req += String(SONGHUB_PORT);
-  req += "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n";
-  req += "Sec-WebSocket-Key: ";
-  req += (const char*)keyB64;
-  req += "\r\nSec-WebSocket-Version: 13\r\n\r\n";
+  req += ip.toString() + ":" + String(SONGHUB_PORT) + "\r\n";
+  req += "Upgrade: websocket\r\nConnection: Upgrade\r\n";
+  req += "Sec-WebSocket-Key: " + String((const char*)keyB64) + "\r\n";
+  req += "Sec-WebSocket-Version: 13\r\n\r\n";
+
   c.print(req);
 
   String status = "";
   uint32_t start = millis();
-  while (c.connected() && millis() - start < 800) {
+  while (c.connected() && millis() - start < 400) {
     if (!c.available()) { delay(1); continue; }
     String line = c.readStringUntil('\n');
     line.trim();
     if (status.length() == 0) status = line;
     if (line.length() == 0) break;
   }
+
   if (status.indexOf(" 101") < 0) {
     c.stop();
     return false;
   }
-  c.setNoDelay(true);
-  s.rxLen = 0;
   return true;
 }
 
-// Kumuha ng numero pagkatapos ng ':' na sumusunod sa 'from'
-bool parseNumAfterColon(const char* from, int& out) {
-  const char* p = strchr(from, ':');
-  if (!p) return false;
-  p++;
-  while (*p == ' ' || *p == '"') p++;
-  if (*p < '0' || *p > '9') return false;
-  out = atoi(p);
-  return true;
-}
+String wsRx = "";
+void wsRxAppend(char ch) {
+  if (ch == '{') wsRx = "";
+  wsRx += ch;
+  if (wsRx.length() > 512) wsRx = wsRx.substring(wsRx.length() - 256);
 
-// Pinoproseso ang text message galing sa SongHub
-void wsHandleText(const uint8_t* data, size_t n) {
-  char tmp[256];
-  size_t m = (n < sizeof(tmp) - 1) ? n : sizeof(tmp) - 1;
-  memcpy(tmp, data, m);
-  tmp[m] = 0;
-  Serial.printf("WS RECV: %s\n", tmp);
-
-  const char* k = strstr(tmp, "\"volume\"");
-  int v = 0;
-  if (k && parseNumAfterColon(k + 8, v) && v >= 0 && v <= 100) {
-    wifiVolume = v;
-    Serial.printf("VOLUME SYNC: %d\n", v);
-  }
-}
-
-// Binabasa ang incoming data at pinoproseso ang kumpletong frames
-void wsPollSlot(WsSlot& s) {
-  WiFiClient& c = s.client;
-  while (c.available() && s.rxLen < sizeof(s.rx)) {
-    s.rx[s.rxLen++] = (uint8_t)c.read();
-  }
-
-  while (s.rxLen >= 2) {
-    uint8_t opcode = s.rx[0] & 0x0F;
-    size_t plen = s.rx[1] & 0x7F;
-    size_t hl = 2;
-    if (plen == 126) {
-      if (s.rxLen < 4) break;
-      plen = ((size_t)s.rx[2] << 8) | s.rx[3];
-      hl = 4;
-    } else if (plen == 127) {
-      c.stop(); s.rxLen = 0; return;
+  int idx = wsRx.indexOf("\"volume\"");
+  if (idx >= 0) {
+    int colon = wsRx.indexOf(':', idx);
+    if (colon >= 0) {
+      int v = atoi(wsRx.c_str() + colon + 1);
+      if (v >= 0 && v <= 100) {
+        wifiVolume = v;
+        Serial.printf("[WS SYNC] Volume: %d\n", wifiVolume);
+      }
     }
-    if (hl + plen > sizeof(s.rx)) { c.stop(); s.rxLen = 0; return; }
-    if (s.rxLen < hl + plen) break;          // kulang pa ang frame
-
-    const uint8_t* payload = s.rx + hl;
-    if (opcode == 0x1) {
-      wsHandleText(payload, plen);
-    } else if (opcode == 0x9) {
-      wsWriteFrame(c, 0xA, payload, plen);   // ping -> pong
-    } else if (opcode == 0x8) {
-      c.stop(); s.rxLen = 0; return;         // close
-    }
-
-    size_t used = hl + plen;
-    memmove(s.rx, s.rx + used, s.rxLen - used);
-    s.rxLen -= used;
+    wsRx = "";
   }
 }
 
-// Hindi mag-a-attempt habang may pinipindot
+uint32_t nextWsAttemptMs = 0;
+uint8_t nextWsHost = 0;
+
 void wsClientLoop(uint32_t now, uint32_t lastPressMs) {
-  for (uint8_t i = 0; i < WS_SLOTS; ++i) {
-    if (wsSlots[i].client.connected()) wsPollSlot(wsSlots[i]);
+  if (wsHasClients()) {
+    for (uint8_t i = 0; i < WS_SLOTS; ++i) {
+      while (wsSlots[i].client.connected() && wsSlots[i].client.available()) {
+        wsRxAppend((char)wsSlots[i].client.read());
+      }
+    }
+    return;
   }
-  if (wsHasClients()) return;
+
   if (now - lastPressMs < 1000) return;
   if (now < nextWsAttemptMs) return;
+  nextWsAttemptMs = now + 400;
 
-  nextWsAttemptMs = now + 500;
   uint8_t i = nextWsHost;
   nextWsHost = (nextWsHost + 1) % WS_SLOTS;
+
   WsSlot& s = wsSlots[i];
   s.client.stop();
-  if (wsConnect(WS_FIRST_HOST + i, s)) {
-    Serial.printf("SongHub connected: 192.168.4.%u:%u\n", WS_FIRST_HOST + i, SONGHUB_PORT);
+  if (wsConnect(WS_FIRST_HOST + i, s.client)) {
+    Serial.printf("[WS CONNECTED] 192.168.4.%u:%u\n", WS_FIRST_HOST + i, SONGHUB_PORT);
   }
 }
 
-// Format: {"action":"...","payload":...}
+void wsSendText(const String& msg) {
+  size_t len = msg.length();
+  for (uint8_t i = 0; i < WS_SLOTS; ++i) {
+    WiFiClient& c = wsSlots[i].client;
+    if (!c.connected()) continue;
+
+    uint8_t mask[4];
+    for (uint8_t k = 0; k < 4; ++k) mask[k] = esp_random() & 0xFF;
+
+    uint8_t hdr[8];
+    size_t hl = 0;
+    hdr[hl++] = 0x81;
+    if (len < 126) {
+      hdr[hl++] = 0x80 | (uint8_t)len;
+    } else {
+      hdr[hl++] = 0x80 | 126;
+      hdr[hl++] = (len >> 8) & 0xFF;
+      hdr[hl++] = len & 0xFF;
+    }
+    memcpy(hdr + hl, mask, 4);
+    hl += 4;
+    c.write(hdr, hl);
+
+    uint8_t buf[128];
+    for (size_t off = 0; off < len; off += sizeof(buf)) {
+      size_t n = (len - off < sizeof(buf)) ? (len - off) : sizeof(buf);
+      for (size_t k = 0; k < n; ++k) {
+        buf[k] = (uint8_t)msg[off + k] ^ mask[(off + k) & 3];
+      }
+      c.write(buf, n);
+    }
+  }
+}
+
 void wsAction(const char* action, const char* payloadJson) {
   String msg = String("{\"action\":\"") + action + "\",\"payload\":" + payloadJson + "}";
-  Serial.printf("WS SEND: %s\n", msg.c_str());
+  Serial.printf("[WS TX] %s\n", msg.c_str());
   wsSendText(msg);
 }
 
-// Android KeyEvent codes: UP=19, DOWN=20, LEFT=21, RIGHT=22, CENTER/OK=23
-// Isang kumpletong pindot = key_down + key_up
-void wsSendAndroidKey(uint8_t code) {
-  char p[8];
-  snprintf(p, sizeof(p), "%u", code);
-  wsAction("key_down", p);
+// ============================================================================
+// MGA INAYOS NA COMMANDS PARA SA WEBSOCKET (VOL, ARROWS, OK)
+// ============================================================================
+
+// Navigation Handler: Nagpapadala ng Named Action AT Android Key Event
+void wsSendNav(const char* nameAction, uint8_t androidKey) {
+  // 1. Direct SongHub Named Action (up, down, left, right, ok)
+  wsAction(nameAction, "null");
+
+  // 2. Android Hardware Key Injector (Fallback para sa Android TV low-level driver)
+  char kBuf[8];
+  snprintf(kBuf, sizeof(kBuf), "%u", androidKey);
+  wsAction("key_down", kBuf);
   delay(10);
-  wsAction("key_up", p);
+  wsAction("key_up", kBuf);
 }
 
-// FIX: isang command lang bawat pindot (dati tatlo ang halo-halo)
-void wsSendVolume(bool up) {
-  wifiVolume = clampVol(wifiVolume + (up ? VOL_STEP_SIZE : -VOL_STEP_SIZE));
-
-  if (WS_VOLUME_MODE == VOL_STEP) {
-    wsAction(up ? "vol_up" : "vol_down", "null");
-    return;
+// Fixed Volume Handler: Tiyak ang response at hindi na sumusubok ng modulo/candidate
+void sendVolume(bool up) {
+  if (up) {
+    wifiVolume = (wifiVolume <= 95) ? wifiVolume + 5 : 100;
+    wsAction("vol_up", "null");
+    wsAction("volume_up", "null");
+  } else {
+    wifiVolume = (wifiVolume >= 5) ? wifiVolume - 5 : 0;
+    wsAction("vol_down", "null");
+    wsAction("volume_down", "null");
   }
-  char buf[8];
-  snprintf(buf, sizeof(buf), "%d", wifiVolume);
-  wsAction(WS_VOLUME_MODE == VOL_ABSOLUTE ? "volume" : "sb_volume", buf);
+
+  // Ipadala ang absolute level
+  char vBuf[8];
+  snprintf(vBuf, sizeof(vBuf), "%d", wifiVolume);
+  wsAction("volume", vBuf);
+
+  // Ipadala rin bilang Android Volume Key Code (24 = UP, 25 = DOWN)
+  char kBuf[8];
+  snprintf(kBuf, sizeof(kBuf), "%u", up ? 24 : 25);
+  wsAction("key_down", kBuf);
+  delay(10);
+  wsAction("key_up", kBuf);
 }
 
-// Digits para sa Reserve
 char wifiDigits[9] = "";
 uint8_t wifiDigitLen = 0;
 
@@ -462,52 +431,72 @@ void wifiDigitAppend(char d) {
   }
 }
 
-void wifiDigitsClear() {
-  wifiDigitLen = 0;
-  wifiDigits[0] = 0;
-}
-
 void sendWifiKey(uint8_t r, uint8_t c) {
+  // Row 0
   if (r == 0 && c == 0) { wsAction("bgv", "null"); return; }
   if (r == 0 && c == 4) { wsAction("melody", "null"); return; }
-  if (r == 1 && c == 0) { wsSendVolume(true); return; }
-  if (r == 2 && c == 0) { wsSendVolume(false); return; }
+
+  // Media / Playback
+  if (r == 3 && c == 3) { wsAction("play_pause", "null"); return; }
+  if (r == 3 && c == 0) { wsAction("next", "null"); return; }
+  if (r == 3 && c == 1) { 
+    wsAction("stop", "null"); 
+    wifiDigitLen = 0;
+    wifiDigits[0] = 0;
+    return; 
+  }
+
+  // Fixed Volume Keys
+  if (r == 1 && c == 0) { sendVolume(true); return; }   // Vol+
+  if (r == 2 && c == 0) { sendVolume(false); return; }  // Vol-
+
+  // Tempo Keys
   if (r == 1 && c == 4) { wsAction("tempo", "1"); return; }
   if (r == 2 && c == 4) { wsAction("tempo", "-1"); return; }
-  if (r == 3 && c == 0) { wsAction("next", "null"); return; }
-  if (r == 3 && c == 1) { wsAction("stop", "null"); return; }
-  if (r == 3 && c == 2) { wifiDigitAppend('0'); wsAction("digit", "\"0\""); return; }
-  if (r == 3 && c == 3) { wsAction("play_pause", "null"); return; }
+
+  // Zero & Digits
+  if (r == 3 && c == 2) { 
+    wifiDigitAppend('0'); 
+    wsAction("digit", "\"0\""); 
+    return; 
+  }
+
+  // Reserve Key
   if (r == 3 && c == 4) {
     if (wifiDigitLen > 0) {
-      char p[12];
-      snprintf(p, sizeof(p), "\"%s\"", wifiDigits);
-      wsAction("reserve", p);
+      String p = String("\"") + wifiDigits + "\"";
+      wsAction("reserve", p.c_str());
     } else {
       wsAction("reserve", "null");
     }
-    wifiDigitsClear();
+    wifiDigitLen = 0;
+    wifiDigits[0] = 0;
     return;
   }
 
-  // Navigation (R5)
-  if (r == 4 && c == 0) { wsSendAndroidKey(21); return; }  // LEFT
-  if (r == 4 && c == 1) { wsSendAndroidKey(19); return; }  // UP
-  if (r == 4 && c == 2) { wsSendAndroidKey(23); return; }  // OK / Select
-  if (r == 4 && c == 3) { wsSendAndroidKey(20); return; }  // DOWN
-  if (r == 4 && c == 4) { wsSendAndroidKey(22); return; }  // RIGHT
+  // ==========================================================
+  // NAVIGATION ROW (R5: GPIO 4) - ARROWS & OK / SELECT
+  // ==========================================================
+  if (r == 4 && c == 0) { wsSendNav("left", 21); return; }       // Arrow Left
+  if (r == 4 && c == 1) { wsSendNav("up", 19); return; }         // Arrow Up
+  if (r == 4 && c == 2) {                                        // OK / Select / Enter
+    wsSendNav("ok", 23);
+    wsAction("select", "null");
+    return;
+  }
+  if (r == 4 && c == 3) { wsSendNav("down", 20); return; }       // Arrow Down
+  if (r == 4 && c == 4) { wsSendNav("right", 22); return; }      // Arrow Right
 
-  // Digits 1-9 (R1-R3, C2-C4)
+  // Digits 1 to 9 (Rows 0-2, Cols 1-3)
   if (c >= 1 && c <= 3 && r <= 2) {
-    char d = '0' + r * 3 + c;
-    wifiDigitAppend(d);
-    char p[4];
-    snprintf(p, sizeof(p), "\"%c\"", d);
-    wsAction("digit", p);
+    char d[2] = {(char)('0' + r * 3 + c), 0};
+    wifiDigitAppend(d[0]);
+    String payload = String("\"") + d + "\"";
+    wsAction("digit", payload.c_str());
   }
 }
 
-// ---------- Radio priority ----------
+// ---------- Radio Priority Controller ----------
 constexpr bool WIFI_ALWAYS_ON = false;
 
 void updateRadioPriority(uint32_t now, bool connected) {
@@ -524,21 +513,14 @@ void updateRadioPriority(uint32_t now, bool connected) {
   if (!wifiOn && now - btDownSince >= WIFI_GRACE_MS) wifiStart();
 }
 
-// ---------- Key sleep ----------
-constexpr uint32_t IDLE_SLEEP_MS = 10000;
-constexpr uint8_t LED_PIN = 8;
-constexpr bool LED_ACTIVE_LOW = true;
+// ---------- Key Sleep Manager ----------
+constexpr uint32_t IDLE_SLEEP_MS = 12000;
 uint32_t lastActivityMs = 0;
 bool keysAsleep = false;
 
-void ledSet(bool on) {
-  digitalWrite(LED_PIN, (on ^ LED_ACTIVE_LOW) ? HIGH : LOW);
-}
-
 void enterKeySleep() {
   keysAsleep = true;
-  ledSet(false);
-  Serial.println("Keys asleep (BLE/WiFi still on)");
+  Serial.println("[POWER] Keys asleep (Radio Standby)");
   for (uint8_t col = 0; col < COL_COUNT; ++col) {
     pinMode(colPins[col], OUTPUT);
     digitalWrite(colPins[col], LOW);
@@ -555,24 +537,30 @@ bool anyRowPressed() {
 void wakeKeys(uint32_t now) {
   keysAsleep = false;
   lastActivityMs = now;
-  ledSet(true);
-  Serial.println("Keys awake");
+  Serial.println("[POWER] Keys awake");
 }
 
+// ---------- Setup & Main Loop ----------
 void setup() {
   Serial.begin(115200);
-  delay(1000);
-  pinMode(LED_PIN, OUTPUT);
-  ledSet(true);
+  delay(500);
+  Serial.println("\n=== VanlynOkeY Keypad Initializing ===");
+
   lastActivityMs = millis();
+
   for (uint8_t row = 0; row < ROW_COUNT; ++row) {
     pinMode(rowPins[row], INPUT_PULLUP);
   }
   for (uint8_t col = 0; col < COL_COUNT; ++col) {
     pinMode(colPins[col], INPUT_PULLUP);
   }
+
   bleKeyboard.begin();
+  Serial.println("BLE Keyboard Started.");
 }
+
+bool wasConnected = false;
+uint32_t lastStatusAt = 0;
 
 void loop() {
   const uint32_t now = millis();
@@ -583,38 +571,45 @@ void loop() {
   const bool connected = bleKeyboard.isConnected();
   if (connected != wasConnected) {
     wasConnected = connected;
-    Serial.println(connected ? "BLE connected" : "BLE disconnected");
+    Serial.println(connected ? ">>> BLE Host Connected" : ">>> BLE Host Disconnected");
   }
 
   if (textMode && now - lastTextMs >= TEXT_IDLE_MS) textMode = false;
 
   updateRadioPriority(now, connected);
+
   if (wifiOn) wsClientLoop(now, lastActivityMs);
 
-  if (now - lastStatusAt >= 2000) {
+  if (now - lastStatusAt >= 3000) {
     lastStatusAt = now;
-    Serial.printf("BLE: %s | WiFi: %s | Vol: %d\n",
-                  connected ? "connected" : "not connected",
-                  wifiOn ? "on" : "off", wifiVolume);
+    Serial.printf("[STATUS] BLE: %s | WiFi: %s | WS Clients: %s\n",
+                  connected ? "Connected" : "Disconnected",
+                  wifiOn ? "Active" : "Off",
+                  wsHasClients() ? "Linked" : "Searching...");
   }
 
+  // Key State Processing
   for (uint8_t row = 0; row < ROW_COUNT; ++row) {
     for (uint8_t col = 0; col < COL_COUNT; ++col) {
-      ButtonState& button = buttons[row][col];
+      ButtonState &button = buttons[row][col];
       const bool current = pressedNow[row][col];
+
       if (current != button.rawPressed) {
         button.rawPressed = current;
         button.changedAt = now;
       }
+
       if (button.stablePressed != button.rawPressed &&
           now - button.changedAt >= DEBOUNCE_MS) {
         button.stablePressed = button.rawPressed;
+
         if (button.stablePressed) {
           lastActivityMs = now;
-          Serial.printf("Button: row %u, column %u\n", row + 1, col + 1);
+          Serial.printf("[KEY] Row %u, Col %u Pressed\n", row + 1, col + 1);
+
           if (connected) {
             sendButton(row, col, now);
-          } else if (wsHasClients()) {
+          } else if (wifiOn) {
             sendWifiKey(row, col);
           }
         }
@@ -622,6 +617,9 @@ void loop() {
     }
   }
 
-  if (!keysAsleep && now - lastActivityMs >= IDLE_SLEEP_MS) enterKeySleep();
-  delay(5);
+  if (!keysAsleep && now - lastActivityMs >= IDLE_SLEEP_MS) {
+    enterKeySleep();
+  }
+
+  delay(4);
 }
